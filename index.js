@@ -1,825 +1,324 @@
-// =====================================================
+// ================================================
 // 🍟 פלאפל טייקון - IL | Tycoon Falafel - IL
 // Discord.js v14 | Node.js 22
-// No AI | Anti-Duplicate | Tickets | Verification
-// Persistent Panels | Role Panel | Giveaways | Drops
-// =====================================================
-
-const http = require("http");
-
-const PORT = process.env.PORT || 3000;
-
-const server = http.createServer((req, res) => {
-  res.writeHead(200, {
-    "Content-Type": "text/plain; charset=utf-8"
-  });
-  res.end("🍟 Falafel Tycoon IL is online!");
-});
-
-server.listen(PORT, "0.0.0.0", () => {
-  console.log(`🌐 HTTP Server listening on port ${PORT}`);
-});
+// ================================================
 
 const {
-  Client,
-  GatewayIntentBits,
-  Partials,
-  REST,
-  Routes,
-  SlashCommandBuilder,
-  EmbedBuilder,
-  ActionRowBuilder,
-  ButtonBuilder,
-  ButtonStyle,
-  StringSelectMenuBuilder,
-  ChannelSelectMenuBuilder,
-  RoleSelectMenuBuilder,
-  ChannelType,
-  PermissionFlagsBits
+  Client, GatewayIntentBits, Partials, REST, Routes,
+  SlashCommandBuilder, EmbedBuilder, ActionRowBuilder,
+  ButtonBuilder, ButtonStyle, StringSelectMenuBuilder,
+  ChannelSelectMenuBuilder, RoleSelectMenuBuilder,
+  ModalBuilder, TextInputBuilder, TextInputStyle,
+  ChannelType, PermissionFlagsBits
 } = require("discord.js");
-
 const fs = require("node:fs");
 const path = require("node:path");
-
-// =====================================================
-// CONFIGURATION
-// =====================================================
 
 const TOKEN = process.env.DISCORD_TOKEN;
 const CLIENT_ID = process.env.CLIENT_ID;
 const GUILD_ID = process.env.GUILD_ID;
+const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
+const AI_MODEL = process.env.AI_MODEL || "gpt-5.5";
 
 const BRAND = "פלאפל טייקון - IL";
 const BIO = "Tycoon Falafel - IL";
-const COLOR = 0xFF8C00;
-
+const COLOR = 0xFF8C00; // כתום אחיד
 const DATA_DIR = process.env.DATA_DIR || __dirname;
 const DATA_FILE = path.join(DATA_DIR, "falafel-data.json");
 
 if (!TOKEN || !CLIENT_ID || !GUILD_ID) {
-  console.error(
-    "❌ חסרים משתני סביבה: DISCORD_TOKEN, CLIENT_ID, GUILD_ID"
-  );
+  console.error("❌ חסרים משתני סביבה: DISCORD_TOKEN, CLIENT_ID, GUILD_ID");
   process.exit(1);
 }
 
-if (!fs.existsSync(DATA_DIR)) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-}
-
-// =====================================================
-// DATABASE
-// =====================================================
+if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 
 function loadData() {
   try {
     if (fs.existsSync(DATA_FILE)) {
-      const loaded = JSON.parse(
-        fs.readFileSync(DATA_FILE, "utf8")
-      );
-
+      const loaded = JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
       return {
-        config: loaded.config || {},
-        tickets: loaded.tickets || {},
-        ratings: loaded.ratings || {},
-        giveaways: loaded.giveaways || {},
-        drops: loaded.drops || {},
-        verified: loaded.verified || {}
+        config: {}, tickets: {}, ratings: {}, giveaways: {},
+        drops: {}, verified: {}, ...loaded
       };
     }
   } catch (error) {
-    console.error("❌ שגיאה בטעינת הנתונים:", error.message);
+    console.error("שגיאה בטעינת הנתונים:", error.message);
   }
-
-  return {
-    config: {},
-    tickets: {},
-    ratings: {},
-    giveaways: {},
-    drops: {},
-    verified: {}
-  };
+  return { config: {}, tickets: {}, ratings: {}, giveaways: {}, drops: {}, verified: {} };
 }
 
-const db = loadData();
-
+let db = loadData();
+let saveTimer;
 function saveData() {
-  try {
-    const tempFile = DATA_FILE + ".tmp";
-
-    fs.writeFileSync(
-      tempFile,
-      JSON.stringify(db, null, 2),
-      "utf8"
-    );
-
-    fs.renameSync(tempFile, DATA_FILE);
-  } catch (error) {
-    console.error("❌ שגיאה בשמירת הנתונים:", error.message);
-  }
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try {
+      const temp = DATA_FILE + ".tmp";
+      fs.writeFileSync(temp, JSON.stringify(db, null, 2));
+      fs.renameSync(temp, DATA_FILE);
+    } catch (error) {
+      console.error("שגיאה בשמירת הנתונים:", error.message);
+    }
+  }, 250);
 }
 
 function getConfig(guildId) {
-  if (!db.config[guildId]) {
-    db.config[guildId] = {};
-  }
-
+  if (!db.config[guildId]) db.config[guildId] = {};
   const defaults = {
-    welcomeChannel: "",
-    logChannel: "",
-    ticketCategory: "",
-    ticketPanelChannel: "",
-    ticketPanelMessageId: "",
-    ticketPanelMessageChannelId: "",
-    verifyChannel: "",
-    verifyPanelMessageId: "",
-    verifyPanelMessageChannelId: "",
-    memberRole: "",
-    staffRole: "",
-    securityChannel: "",
-    boostChannel: "",
-    ratingChannel: "",
-    rolePanelChannel: "",
-    rolePanelMessageId: "",
-    rolePanelMessageChannelId: "",
-    rolePanelRoles: []
+    welcomeChannel: "", logChannel: "", ticketCategory: "",
+    ticketPanelChannel: "", verifyChannel: "", memberRole: "",
+    staffRole: "", securityChannel: "", boostChannel: "", ratingChannel: ""
   };
-
-  db.config[guildId] = {
-    ...defaults,
-    ...db.config[guildId]
-  };
-
+  db.config[guildId] = { ...defaults, ...db.config[guildId] };
   return db.config[guildId];
 }
 
-// =====================================================
-// DISCORD CLIENT
-// =====================================================
-
 const client = new Client({
   intents: [
-    GatewayIntentBits.Guilds,
-    GatewayIntentBits.GuildMembers,
-    GatewayIntentBits.GuildMessages,
-    GatewayIntentBits.MessageContent,
+    GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers,
+    GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent,
     GatewayIntentBits.GuildModeration
   ],
-  partials: [
-    Partials.Channel,
-    Partials.Message,
-    Partials.GuildMember
-  ]
+  partials: [Partials.Channel, Partials.Message, Partials.GuildMember]
 });
 
-// =====================================================
-// DUPLICATE-PREVENTION LOCKS
-// =====================================================
-
-const handledInteractions = new Set();
-const ticketCreationLocks = new Set();
-const ticketClosingLocks = new Set();
-const panelLocks = new Set();
-const verificationLocks = new Set();
-const giveawayEnding = new Set();
-const dropClaimLocks = new Set();
-
+const activeTickets = new Map();
 const spamMessages = new Map();
 const destructiveActions = new Map();
 const runningTimers = new Map();
-
-// =====================================================
-// EMBEDS AND HELPERS
-// =====================================================
+const aiBusy = new Set();
+const aiCooldowns = new Map();
 
 function makeEmbed(title, description, guild) {
   const avatar = client.user?.displayAvatarURL({ size: 128 });
-
   const embed = new EmbedBuilder()
     .setColor(COLOR)
     .setTitle(title)
     .setDescription(description)
-    .setFooter({
-      text: BRAND,
-      ...(avatar ? { iconURL: avatar } : {})
-    })
+    .setFooter({ text: BRAND, ...(avatar ? { iconURL: avatar } : {}) })
     .setTimestamp();
-
-  if (avatar) {
-    embed.setThumbnail(avatar);
-  }
-
+  if (avatar) embed.setThumbnail(avatar);
   return embed;
 }
 
 async function fetchTextChannel(guild, id) {
   if (!id) return null;
-
-  const channel = await guild.channels
-    .fetch(id)
-    .catch(() => null);
-
+  const channel = await guild.channels.fetch(id).catch(() => null);
   return channel?.isTextBased() ? channel : null;
 }
 
 async function sendLog(guild, title, description, files = []) {
   try {
     const config = getConfig(guild.id);
-
-    const channel = await fetchTextChannel(
-      guild,
-      config.logChannel
-    );
-
-    if (!channel) return;
-
-    await channel.send({
-      embeds: [makeEmbed(title, description, guild)],
-      files
-    });
+    const channel = await fetchTextChannel(guild, config.logChannel);
+    if (channel) await channel.send({ embeds: [makeEmbed(title, description, guild)], files });
   } catch (error) {
-    console.error("❌ שגיאה בשליחת לוג:", error.message);
+    console.error("שגיאה בשליחת לוג:", error.message);
   }
 }
 
 async function sendSecurityLog(guild, title, description) {
-  try {
-    const config = getConfig(guild.id);
-
-    const channel = await fetchTextChannel(
-      guild,
-      config.securityChannel || config.logChannel
-    );
-
-    if (!channel) return;
-
-    await channel.send({
-      embeds: [makeEmbed(title, description, guild)]
-    });
-  } catch (error) {
-    console.error("❌ שגיאה בלוג אבטחה:", error.message);
+  const config = getConfig(guild.id);
+  const channel = await fetchTextChannel(guild, config.securityChannel || config.logChannel);
+  if (channel) {
+    await channel.send({ embeds: [makeEmbed(title, description, guild)] }).catch(() => null);
   }
 }
 
 function isAdmin(member) {
-  return Boolean(
-    member?.permissions?.has(PermissionFlagsBits.Administrator)
-  );
+  return Boolean(member?.permissions?.has(PermissionFlagsBits.Administrator));
 }
 
 function isStaff(member) {
-  if (!member?.guild) return false;
-
   const config = getConfig(member.guild.id);
-
-  return (
-    isAdmin(member) ||
-    Boolean(
-      config.staffRole &&
-      member.roles?.cache?.has(config.staffRole)
-    )
-  );
+  return isAdmin(member) || Boolean(config.staffRole && member.roles.cache.has(config.staffRole));
 }
-
-// =====================================================
-// SAFE INTERACTION REPLY
-// =====================================================
 
 async function replyPrivate(interaction, content) {
-  const payload = typeof content === "string"
-    ? { content, ephemeral: true }
-    : { ...content, ephemeral: true };
-
-  try {
-    if (interaction.deferred && !interaction.replied) {
-      const editPayload = { ...payload };
-      delete editPayload.ephemeral;
-
-      return await interaction.editReply(editPayload);
-    }
-
-    if (interaction.replied) {
-      return await interaction.followUp(payload);
-    }
-
-    return await interaction.reply(payload);
-  } catch (error) {
-    if (error.code !== 10062 && error.code !== 40060) {
-      console.error(
-        "❌ שגיאה בתגובה לאינטראקציה:",
-        error.message
-      );
-    }
-  }
+  const payload = { content, ephemeral: true };
+  if (interaction.replied || interaction.deferred) return interaction.followUp(payload);
+  return interaction.reply(payload);
 }
-
-// =====================================================
-// PERSISTENT PANELS
-// =====================================================
-
-async function publishPanel(interaction, options) {
-  const {
-    targetChannel,
-    messageKey,
-    messageChannelKey,
-    payload
-  } = options;
-
-  const config = getConfig(interaction.guild.id);
-  const lockKey = `${interaction.guild.id}:${messageKey}`;
-
-  if (panelLocks.has(lockKey)) {
-    return replyPrivate(
-      interaction,
-      "⏳ הפאנל הזה כבר מתעדכן. נסו שוב בעוד רגע."
-    );
-  }
-
-  panelLocks.add(lockKey);
-
-  try {
-    if (!interaction.deferred && !interaction.replied) {
-      await interaction.deferReply({ ephemeral: true });
-    }
-
-    const previousMessageId = config[messageKey];
-    const previousChannelId = config[messageChannelKey];
-
-    if (
-      previousMessageId &&
-      previousChannelId === targetChannel.id
-    ) {
-      const existingMessage = await targetChannel.messages
-        .fetch(previousMessageId)
-        .catch(() => null);
-
-      if (existingMessage) {
-        await existingMessage.edit(payload);
-
-        return replyPrivate(
-          interaction,
-          "✅ הפאנל הקיים עודכן. לא נוצר פאנל נוסף."
-        );
-      }
-    }
-
-    if (previousMessageId && previousChannelId) {
-      const oldChannel = await interaction.guild.channels
-        .fetch(previousChannelId)
-        .catch(() => null);
-
-      if (oldChannel?.isTextBased()) {
-        const oldMessage = await oldChannel.messages
-          .fetch(previousMessageId)
-          .catch(() => null);
-
-        if (oldMessage) {
-          await oldMessage.delete().catch(() => null);
-        }
-      }
-    }
-
-    const sentMessage = await targetChannel.send(payload);
-
-    config[messageKey] = sentMessage.id;
-    config[messageChannelKey] = targetChannel.id;
-
-    saveData();
-
-    return replyPrivate(
-      interaction,
-      "✅ הפאנל פורסם ונשמר. הפעלות חוזרות יעדכנו אותו."
-    );
-  } catch (error) {
-    console.error("❌ שגיאה בפרסום פאנל:", error);
-
-    return replyPrivate(
-      interaction,
-      "❌ לא הצלחתי לפרסם או לעדכן את הפאנל. בדקו את הרשאות הבוט."
-    );
-  } finally {
-    panelLocks.delete(lockKey);
-  }
-}
-
-// =====================================================
-// SETUP OPTIONS
-// =====================================================
 
 const configOptions = [
-  {
-    label: "חדר ברוכים הבאים",
-    value: "welcomeChannel",
-    kind: "channel"
-  },
-  {
-    label: "חדר לוגים",
-    value: "logChannel",
-    kind: "channel"
-  },
-  {
-    label: "קטגוריית טיקטים",
-    value: "ticketCategory",
-    kind: "category"
-  },
-  {
-    label: "חדר פאנל טיקטים",
-    value: "ticketPanelChannel",
-    kind: "channel"
-  },
-  {
-    label: "חדר פאנל אימות",
-    value: "verifyChannel",
-    kind: "channel"
-  },
-  {
-    label: "תפקיד חבר מאומת",
-    value: "memberRole",
-    kind: "role"
-  },
-  {
-    label: "תפקיד צוות",
-    value: "staffRole",
-    kind: "role"
-  },
-  {
-    label: "חדר אבטחה",
-    value: "securityChannel",
-    kind: "channel"
-  },
-  {
-    label: "חדר בוסטים",
-    value: "boostChannel",
-    kind: "channel"
-  },
-  {
-    label: "חדר דירוגים",
-    value: "ratingChannel",
-    kind: "channel"
-  }
+  { label: "חדר ברוכים הבאים", value: "welcomeChannel", kind: "channel" },
+  { label: "חדר לוגים", value: "logChannel", kind: "channel" },
+  { label: "קטגוריית טיקטים", value: "ticketCategory", kind: "category" },
+  { label: "חדר פאנל טיקטים", value: "ticketPanelChannel", kind: "channel" },
+  { label: "חדר פאנל אימות", value: "verifyChannel", kind: "channel" },
+  { label: "תפקיד חבר מאומת", value: "memberRole", kind: "role" },
+  { label: "תפקיד צוות", value: "staffRole", kind: "role" },
+  { label: "חדר אבטחה", value: "securityChannel", kind: "channel" },
+  { label: "חדר בוסטים", value: "boostChannel", kind: "channel" },
+  { label: "חדר דירוגים", value: "ratingChannel", kind: "channel" }
 ];
-
-// =====================================================
-// SLASH COMMANDS
-// =====================================================
 
 const commands = [
   new SlashCommandBuilder()
     .setName("setup")
     .setDescription("פתיחת תפריט הגדרות הבוט")
-    .setDefaultMemberPermissions(
-      PermissionFlagsBits.Administrator
-    ),
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
 
   new SlashCommandBuilder()
     .setName("panel-tickets")
-    .setDescription("יצירת או עדכון פאנל הטיקטים")
-    .setDefaultMemberPermissions(
-      PermissionFlagsBits.Administrator
-    ),
+    .setDescription("פרסום פאנל הטיקטים בחדר הנוכחי")
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
 
   new SlashCommandBuilder()
     .setName("panel-verification")
-    .setDescription("יצירת או עדכון פאנל האימות")
-    .setDefaultMemberPermissions(
-      PermissionFlagsBits.Administrator
-    ),
-
-  new SlashCommandBuilder()
-    .setName("panel-roles")
-    .setDescription("יצירת או עדכון פאנל בחירת רולים")
-    .setDefaultMemberPermissions(
-      PermissionFlagsBits.Administrator
-    )
-    .addRoleOption(option =>
-      option
-        .setName("role1")
-        .setDescription("הרול הראשון")
-        .setRequired(true)
-    )
-    .addRoleOption(option =>
-      option
-        .setName("role2")
-        .setDescription("הרול השני")
-        .setRequired(false)
-    )
-    .addRoleOption(option =>
-      option
-        .setName("role3")
-        .setDescription("הרול השלישי")
-        .setRequired(false)
-    )
-    .addRoleOption(option =>
-      option
-        .setName("role4")
-        .setDescription("הרול הרביעי")
-        .setRequired(false)
-    )
-    .addRoleOption(option =>
-      option
-        .setName("role5")
-        .setDescription("הרול החמישי")
-        .setRequired(false)
-    ),
+    .setDescription("פרסום פאנל האימות בחדר הנוכחי")
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
 
   new SlashCommandBuilder()
     .setName("say")
     .setDescription("שליחת הודעה בשם הבוט")
-    .setDefaultMemberPermissions(
-      PermissionFlagsBits.Administrator
-    )
-    .addChannelOption(option =>
-      option
-        .setName("channel")
-        .setDescription("חדר היעד")
-        .setRequired(true)
-    )
-    .addStringOption(option =>
-      option
-        .setName("message")
-        .setDescription("תוכן ההודעה")
-        .setRequired(true)
-        .setMaxLength(2000)
-    ),
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addChannelOption(o => o.setName("channel").setDescription("חדר היעד").setRequired(true))
+    .addStringOption(o => o.setName("message").setDescription("תוכן ההודעה").setRequired(true).setMaxLength(2000)),
+
+  new SlashCommandBuilder()
+    .setName("clear")
+    .setDescription("מחיקת הודעות בחדר הנוכחי")
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
+    .addIntegerOption(o => o.setName("amount").setDescription("כמה הודעות למחוק (1–100)").setRequired(true).setMinValue(1).setMaxValue(100)),
 
   new SlashCommandBuilder()
     .setName("embed")
     .setDescription("שליחת הודעה מעוצבת כתומה")
-    .setDefaultMemberPermissions(
-      PermissionFlagsBits.Administrator
-    )
-    .addChannelOption(option =>
-      option
-        .setName("channel")
-        .setDescription("חדר היעד")
-        .setRequired(true)
-    )
-    .addStringOption(option =>
-      option
-        .setName("title")
-        .setDescription("כותרת")
-        .setRequired(true)
-        .setMaxLength(256)
-    )
-    .addStringOption(option =>
-      option
-        .setName("message")
-        .setDescription("תוכן ההודעה")
-        .setRequired(true)
-        .setMaxLength(4000)
-    ),
-
-  // 🧹 CLEAR COMMAND
-  new SlashCommandBuilder()
-    .setName("clear")
-    .setDescription("ניקוי הודעות בחדר")
-    .setDefaultMemberPermissions(
-      PermissionFlagsBits.ManageMessages
-    )
-    .addIntegerOption(option =>
-      option
-        .setName("amount")
-        .setDescription("מספר ההודעות למחיקה (1–100)")
-        .setRequired(true)
-        .setMinValue(1)
-        .setMaxValue(100)
-    ),
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addChannelOption(o => o.setName("channel").setDescription("חדר היעד").setRequired(true))
+    .addStringOption(o => o.setName("title").setDescription("כותרת").setRequired(true).setMaxLength(256))
+    .addStringOption(o => o.setName("message").setDescription("תוכן ההודעה").setRequired(true).setMaxLength(4000)),
 
   new SlashCommandBuilder()
     .setName("giveaway")
     .setDescription("יצירת הגרלה")
-    .setDefaultMemberPermissions(
-      PermissionFlagsBits.ManageGuild
-    )
-    .addStringOption(option =>
-      option
-        .setName("prize")
-        .setDescription("הפרס")
-        .setRequired(true)
-        .setMaxLength(200)
-    )
-    .addIntegerOption(option =>
-      option
-        .setName("minutes")
-        .setDescription("משך בדקות")
-        .setRequired(true)
-        .setMinValue(1)
-        .setMaxValue(10080)
-    )
-    .addIntegerOption(option =>
-      option
-        .setName("winners")
-        .setDescription("מספר זוכים")
-        .setRequired(true)
-        .setMinValue(1)
-        .setMaxValue(20)
-    ),
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addStringOption(o => o.setName("prize").setDescription("הפרס").setRequired(true).setMaxLength(200))
+    .addIntegerOption(o => o.setName("minutes").setDescription("משך בדקות").setRequired(true).setMinValue(1).setMaxValue(10080))
+    .addIntegerOption(o => o.setName("winners").setDescription("מספר זוכים").setRequired(true).setMinValue(1).setMaxValue(20)),
 
   new SlashCommandBuilder()
     .setName("drop")
     .setDescription("יצירת דרופ")
-    .setDefaultMemberPermissions(
-      PermissionFlagsBits.ManageGuild
-    )
-    .addStringOption(option =>
-      option
-        .setName("prize")
-        .setDescription("הפרס בדרופ")
-        .setRequired(true)
-        .setMaxLength(200)
-    ),
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addStringOption(o => o.setName("prize").setDescription("הפרס בדרופ").setRequired(true).setMaxLength(200)),
 
   new SlashCommandBuilder()
     .setName("ticket-stats")
     .setDescription("צפייה בנתוני דירוגי השירות")
-    .setDefaultMemberPermissions(
-      PermissionFlagsBits.ManageGuild
-    )
-].map(command => command.toJSON());
-
-// =====================================================
-// STARTUP
-// =====================================================
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+].map(c => c.toJSON());
 
 client.once("ready", async () => {
-  console.log(`🍟 ${BRAND} הופעל!`);
-  console.log(`🤖 מחובר בתור ${client.user.tag}`);
+  console.log(`🍟 ${BRAND} הופעל! מחובר בתור ${client.user.tag}`);
   console.log(`📝 ${BIO}`);
-  console.log("🗑️ מערכת ה-AI הוסרה לחלוטין.");
 
   client.user.setPresence({
-    activities: [
-      {
-        name: "פלאפל טייקון 🍟",
-        type: 3
-      }
-    ],
+    activities: [{ name: "פלאפל טייקון 🍟", type: 3 }],
     status: "online"
   });
 
   try {
     const rest = new REST({ version: "10" }).setToken(TOKEN);
-
-    await rest.put(
-      Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID),
-      { body: commands }
-    );
-
-    console.log("✅ פקודות הסלאש נרשמו בהצלחה.");
+    await rest.put(Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID), { body: commands });
+    console.log("✅ הפקודות נרשמו בהצלחה!");
   } catch (error) {
-    console.error("❌ שגיאה ברישום פקודות:", error);
+    console.error("שגיאה ברישום פקודות:", error);
   }
 
-  for (const messageId of Object.keys(db.giveaways)) {
-    scheduleGiveaway(messageId);
-  }
-
+  for (const id of Object.keys(db.giveaways)) scheduleGiveaway(id);
   console.log("🎉 בדיקת הגרלות פעילות הושלמה.");
 });
 
-// =====================================================
-// WELCOME / LEAVE / BOOST
-// =====================================================
+// -------------------- וולקאם, עזיבה ובוסט --------------------
 
 client.on("guildMemberAdd", async member => {
   const config = getConfig(member.guild.id);
-
-  const channel = await fetchTextChannel(
-    member.guild,
-    config.welcomeChannel
-  );
+  const channel = await fetchTextChannel(member.guild, config.welcomeChannel);
 
   if (channel) {
     await channel.send({
       content: `${member}`,
-      embeds: [
-        makeEmbed(
-          "🍟 ברוכים הבאים לפלאפל טייקון!",
-          [
-            `👋 איזה כיף שהצטרפת, **${member.user.username}**!`,
-            "",
-            "📜 מומלץ לקרוא את החוקים ולהשלים את תהליך האימות.",
-            `👥 מספר חברים בקהילה: **${member.guild.memberCount}**`,
-            "",
-            "🟠 מאחלים לך חוויה מעולה בקהילה!"
-          ].join("\n"),
-          member.guild
-        )
-      ]
+      embeds: [makeEmbed("🍟 ברוכים הבאים לפלאפל טייקון!", [
+        `👋 איזה כיף שהצטרפת, **${member.user.username}**!`,
+        "",
+        "📜 מומלץ לקרוא את החוקים ולהשלים את תהליך האימות.",
+        `👥 מספר חברים בקהילה: **${member.guild.memberCount}**`,
+        "",
+        "🟠 מאחלים לך חוויה מעולה בקהילה!"
+      ].join("\n"), member.guild)]
     }).catch(() => null);
   }
 
-  await sendLog(
-    member.guild,
-    "👋 חבר חדש הצטרף",
-    `משתמש: ${member.user.tag}\nמזהה: ${member.id}`
-  );
+  await sendLog(member.guild, "👋 חבר חדש הצטרף", `משתמש: ${member.user.tag}\nמזהה: ${member.id}`);
 });
 
 client.on("guildMemberRemove", async member => {
-  await sendLog(
-    member.guild,
-    "🚪 חבר עזב את השרת",
-    `משתמש: ${member.user.tag}`
-  );
+  await sendLog(member.guild, "🚪 חבר עזב את השרת", `משתמש: ${member.user.tag}`);
 });
 
 client.on("guildMemberUpdate", async (oldMember, newMember) => {
-  if (oldMember.premiumSince || !newMember.premiumSince) {
-    return;
-  }
+  if (oldMember.premiumSince || !newMember.premiumSince) return;
 
   const config = getConfig(newMember.guild.id);
-
-  const channel = await fetchTextChannel(
-    newMember.guild,
-    config.boostChannel
-  );
+  const channel = await fetchTextChannel(newMember.guild, config.boostChannel);
 
   if (channel) {
     await channel.send({
-      embeds: [
-        makeEmbed(
-          "💎 תודה על הבוסט!",
-          `תודה ענקית ל־${newMember} על התמיכה!\nמעריכים אתכם מאוד 🍟`,
-          newMember.guild
-        )
-      ]
+      embeds: [makeEmbed("💎 תודה על הבוסט!", [
+        `תודה ענקית ל־${newMember} על התמיכה!`,
+        "",
+        "🟠 בזכותכם קהילת פלאפל טייקון ממשיכה לגדול.",
+        "מעריכים אתכם מאוד 🍟"
+      ].join("\n"), newMember.guild)]
     }).catch(() => null);
   }
 
-  await sendLog(
-    newMember.guild,
-    "💎 בוסט חדש",
-    `${newMember.user.tag} נתן בוסט לשרת.`
-  );
+  await sendLog(newMember.guild, "💎 בוסט חדש", `${newMember.user.tag} נתן בוסט לשרת.`);
 });
 
-// =====================================================
-// SETUP MENU
-// =====================================================
+// -------------------- תפריט הגדרות ללא הקלדת IDs --------------------
 
 async function showSetupMenu(interaction, update = false) {
-  const config = getConfig(interaction.guild.id);
+  const current = getConfig(interaction.guild.id);
 
   const description = configOptions.map(item => {
-    const id = config[item.value];
-
-    const current = id
-      ? item.kind === "role"
-        ? `<@&${id}>`
-        : `<#${id}>`
-      : "לא הוגדר";
-
-    return `• **${item.label}:** ${current}`;
+    const id = current[item.value];
+    let currentText = "לא הוגדר";
+    if (id) currentText = item.kind === "role" ? `<@&${id}>` : `<#${id}>`;
+    return `• **${item.label}:** ${currentText}`;
   }).join("\n");
 
   const menu = new StringSelectMenuBuilder()
     .setCustomId("setup_choose_setting")
     .setPlaceholder("בחרו מה להגדיר...")
-    .addOptions(
-      configOptions.map(item => ({
-        label: item.label,
-        value: item.value,
-        description: item.kind === "role"
-          ? "בחירת תפקיד מהשרת"
-          : item.kind === "category"
-            ? "בחירת קטגוריה מהשרת"
-            : "בחירת חדר מהשרת"
-      }))
-    );
+    .addOptions(configOptions.map(item => ({
+      label: item.label,
+      value: item.value,
+      description: item.kind === "role" ? "בחירת תפקיד מהשרת" :
+        item.kind === "category" ? "בחירת קטגוריה מהשרת" : "בחירת חדר מהשרת"
+    })));
 
   const payload = {
-    embeds: [
-      makeEmbed(
-        "⚙️ מרכז ההגדרות",
-        `בחרו הגדרה מהתפריט.\n\n${description}`,
-        interaction.guild
-      )
-    ],
-    components: [
-      new ActionRowBuilder().addComponents(menu)
-    ]
+    embeds: [makeEmbed("⚙️ מרכז ההגדרות", [
+      "בחרו הגדרה מהתפריט, ואז בחרו את החדר / התפקיד / הקטגוריה ישירות מהרשימה.",
+      "",
+      description,
+      "",
+      "🟠 אין צורך להעתיק או להקליד מזהים."
+    ].join("\n"), interaction.guild)],
+    components: [new ActionRowBuilder().addComponents(menu)]
   };
 
-  if (update) {
-    return interaction.update(payload);
-  }
-
-  return interaction.reply({
-    ...payload,
-    ephemeral: true
-  });
+  if (update) return interaction.update(payload);
+  return interaction.reply({ ...payload, ephemeral: true });
 }
 
 async function showSetupPicker(interaction, setting) {
-  const option = configOptions.find(
-    item => item.value === setting
-  );
-
-  if (!option) {
-    return replyPrivate(interaction, "❌ ההגדרה לא נמצאה.");
-  }
+  const option = configOptions.find(x => x.value === setting);
+  if (!option) return replyPrivate(interaction, "❌ ההגדרה לא נמצאה.");
 
   let component;
 
@@ -827,457 +326,108 @@ async function showSetupPicker(interaction, setting) {
     component = new RoleSelectMenuBuilder()
       .setCustomId(`setup_role|${setting}`)
       .setPlaceholder(`בחרו ${option.label}`)
-      .setMinValues(1)
-      .setMaxValues(1);
+      .setMinValues(1).setMaxValues(1);
   } else {
     component = new ChannelSelectMenuBuilder()
       .setCustomId(`setup_channel|${setting}`)
       .setPlaceholder(`בחרו ${option.label}`)
-      .setMinValues(1)
-      .setMaxValues(1)
-      .setChannelTypes(
-        option.kind === "category"
-          ? [ChannelType.GuildCategory]
-          : [
-              ChannelType.GuildText,
-              ChannelType.GuildAnnouncement
-            ]
-      );
+      .setMinValues(1).setMaxValues(1)
+      .setChannelTypes(option.kind === "category"
+        ? [ChannelType.GuildCategory]
+        : [ChannelType.GuildText, ChannelType.GuildAnnouncement]);
   }
 
-  return interaction.update({
-    embeds: [
-      makeEmbed(
-        `⚙️ הגדרת ${option.label}`,
-        "בחרו את הפריט המתאים מהרשימה.",
-        interaction.guild
-      )
-    ],
+  await interaction.update({
+    embeds: [makeEmbed(`⚙️ הגדרת ${option.label}`, "בחרו את הפריט המתאים מהרשימה של דיסקורד.", interaction.guild)],
     components: [
       new ActionRowBuilder().addComponents(component),
       new ActionRowBuilder().addComponents(
-        new ButtonBuilder()
-          .setCustomId("setup_back")
-          .setLabel("חזרה להגדרות")
-          .setEmoji("↩️")
-          .setStyle(ButtonStyle.Secondary)
+        new ButtonBuilder().setCustomId("setup_back").setLabel("חזרה להגדרות").setEmoji("↩️").setStyle(ButtonStyle.Secondary)
       )
     ]
   });
 }
 
-// =====================================================
-// VERIFICATION PANEL
-// =====================================================
+// -------------------- אימות --------------------
 
 async function createVerifyPanel(interaction) {
-  const config = getConfig(interaction.guild.id);
+  const embed = makeEmbed("🛡️ אימות חברים", [
+    "ברוכים הבאים לקהילת פלאפל טייקון!",
+    "",
+    "לחצו על הכפתור כדי לקבל את תפקיד החבר המאומת.",
+    "אם משהו לא עובד, פנו לצוות.",
+    "",
+    "🟠 בהצלחה ותיהנו בקהילה!"
+  ].join("\n"), interaction.guild);
 
-  const targetChannel = config.verifyChannel
-    ? await fetchTextChannel(
-        interaction.guild,
-        config.verifyChannel
-      )
-    : interaction.channel;
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId("verify_member").setLabel("אימות משתמש").setEmoji("🛡️").setStyle(ButtonStyle.Success)
+  );
 
-  if (!targetChannel) {
-    return replyPrivate(
-      interaction,
-      "❌ ערוץ האימות לא נמצא. בדקו את /setup."
-    );
-  }
-
-  const payload = {
-    embeds: [
-      makeEmbed(
-        "🛡️ אימות חברים",
-        [
-          "ברוכים הבאים לקהילת פלאפל טייקון!",
-          "",
-          "לחצו על הכפתור כדי לקבל את תפקיד החבר המאומת.",
-          "אם משהו לא עובד, פנו לצוות.",
-          "",
-          "🟠 בהצלחה ותיהנו בקהילה!"
-        ].join("\n"),
-        interaction.guild
-      )
-    ],
-    components: [
-      new ActionRowBuilder().addComponents(
-        new ButtonBuilder()
-          .setCustomId("verify_member")
-          .setLabel("אימות משתמש")
-          .setEmoji("🛡️")
-          .setStyle(ButtonStyle.Success)
-      )
-    ]
-  };
-
-  return publishPanel(interaction, {
-    targetChannel,
-    messageKey: "verifyPanelMessageId",
-    messageChannelKey: "verifyPanelMessageChannelId",
-    payload
-  });
+  await interaction.channel.send({ embeds: [embed], components: [row] });
+  await replyPrivate(interaction, "✅ פאנל האימות פורסם בחדר הנוכחי.");
 }
 
-// =====================================================
-// TICKET PANEL — WITHOUT STAFF APPLICATION
-// =====================================================
+// -------------------- טיקטים + AI --------------------
 
 const ticketTypes = [
-  {
-    label: "שאלה",
-    value: "question",
-    emoji: "❓",
-    description: "קבלת עזרה מהצוות"
-  },
-  {
-    label: "דיווח על באג",
-    value: "bug",
-    emoji: "🐛",
-    description: "דיווח על תקלה במשחק"
-  },
-  {
-    label: "דיווח על משתמש",
-    value: "report",
-    emoji: "🚨",
-    description: "דיווח לצוות על משתמש"
-  }
+  { label: "שאלה", value: "question", emoji: "❓", description: "קבלת עזרה מהצוות" },
+  { label: "דיווח על באג", value: "bug", emoji: "🐛", description: "דיווח על תקלה במשחק" },
+  { label: "דיווח על משתמש", value: "report", emoji: "🚨", description: "דיווח על משתמש בשרת" }
 ];
 
 async function createTicketPanel(interaction) {
-  const config = getConfig(interaction.guild.id);
-
-  const targetChannel = config.ticketPanelChannel
-    ? await fetchTextChannel(
-        interaction.guild,
-        config.ticketPanelChannel
-      )
-    : interaction.channel;
-
-  if (!targetChannel) {
-    return replyPrivate(
-      interaction,
-      "❌ ערוץ פאנל הטיקטים לא נמצא. בדקו את /setup."
-    );
-  }
-
-  const payload = {
-    embeds: [
-      makeEmbed(
-        "🎫 מרכז התמיכה | פלאפל טייקון",
-        [
-          "ברוכים הבאים למרכז התמיכה הרשמי.",
-          "",
-          "בחרו את סוג הפנייה מהתפריט:",
-          "",
-          "❓ **שאלה** — עזרה ומידע.",
-          "🐛 **דיווח על באג** — תקלה במשחק.",
-          "🚨 **דיווח על משתמש** — דיווח לצוות.",
-          "",
-          "🟠 צוות פלאפל טייקון ישמח לעזור לכם."
-        ].join("\n"),
-        interaction.guild
-      )
-    ],
-    components: [
-      new ActionRowBuilder().addComponents(
-        new StringSelectMenuBuilder()
-          .setCustomId("ticket_select")
-          .setPlaceholder("🎫 בחרו את סוג הפנייה...")
-          .addOptions(ticketTypes)
-      )
-    ]
-  };
-
-  return publishPanel(interaction, {
-    targetChannel,
-    messageKey: "ticketPanelMessageId",
-    messageChannelKey: "ticketPanelMessageChannelId",
-    payload
-  });
-}
-
-// =====================================================
-// ROLE PANEL — UP TO 5 ROLES
-// =====================================================
-
-async function createRolePanel(interaction) {
-  const config = getConfig(interaction.guild.id);
-
-  const roles = [
-    interaction.options.getRole("role1"),
-    interaction.options.getRole("role2"),
-    interaction.options.getRole("role3"),
-    interaction.options.getRole("role4"),
-    interaction.options.getRole("role5")
-  ].filter(Boolean);
-
-  const uniqueRoles = [
-    ...new Map(roles.map(role => [role.id, role])).values()
-  ];
-
-  if (!uniqueRoles.length || uniqueRoles.length > 5) {
-    return replyPrivate(
-      interaction,
-      "❌ בחרו בין רול אחד לחמישה רולים."
-    );
-  }
-
-  const botMember = interaction.guild.members.me;
-
-  if (!botMember) {
-    return replyPrivate(
-      interaction,
-      "❌ לא הצלחתי למצוא את המשתמש של הבוט בשרת."
-    );
-  }
-
-  const invalidRole = uniqueRoles.find(role =>
-    role.id === interaction.guild.id ||
-    role.managed ||
-    role.position >= botMember.roles.highest.position
-  );
-
-  if (invalidRole) {
-    return replyPrivate(
-      interaction,
-      `❌ הבוט לא יכול להעניק את הרול ${invalidRole.name}. העבירו את רול הבוט מעליו.`
-    );
-  }
-
-  config.rolePanelRoles = uniqueRoles.map(role => role.id);
-  saveData();
+  const embed = makeEmbed("🎫 מרכז התמיכה | פלאפל טייקון", [
+    "ברוכים הבאים למרכז התמיכה הרשמי.",
+    "",
+    "בחרו את סוג הפנייה מהתפריט. נציג צוות יוכל להצטרף בכל שלב.",
+    "",
+    "❓ **שאלה** — עזרה ומידע",
+    "🐛 **דיווח על באג** — תקלה במשחק",
+    "🚨 **דיווח על משתמש** — דיווח לצוות",
+    "",
+    "🤖 עד שאיש צוות ייקח את הטיקט, עוזר AI ינסה לעזור בשאלות כלליות.",
+    "🟠 השירות ניתן על ידי צוות פלאפל טייקון."
+  ].join("\n"), interaction.guild);
 
   const menu = new StringSelectMenuBuilder()
-    .setCustomId("role_panel_select")
-    .setPlaceholder("🎭 בחרו את הרול שתרצו לקבל...")
-    .setMinValues(1)
-    .setMaxValues(1)
-    .addOptions(
-      uniqueRoles.map(role => ({
-        label: role.name.slice(0, 100),
-        description: `קבלת הרול ${role.name}`.slice(0, 100),
-        value: role.id
-      }))
-    );
+    .setCustomId("ticket_select")
+    .setPlaceholder("🎫 בחרו את סוג הפנייה...")
+    .addOptions(ticketTypes);
 
-  const targetChannel = interaction.channel;
-
-  const payload = {
-    embeds: [
-      makeEmbed(
-        "🎭 פאנל בחירת רולים",
-        [
-          "בחרו את התפקיד שתרצו לקבל מהרשימה.",
-          "",
-          "לחיצה על אפשרות תעניק לכם את התפקיד המתאים.",
-          "",
-          "🟠 ניתן לבחור תפקיד אחד בכל לחיצה."
-        ].join("\n"),
-        interaction.guild
-      )
-    ],
-    components: [
-      new ActionRowBuilder().addComponents(menu)
-    ]
-  };
-
-  return publishPanel(interaction, {
-    targetChannel,
-    messageKey: "rolePanelMessageId",
-    messageChannelKey: "rolePanelMessageChannelId",
-    payload
+  await interaction.channel.send({
+    embeds: [embed],
+    components: [new ActionRowBuilder().addComponents(menu)]
   });
+
+  await replyPrivate(interaction, "✅ פאנל הטיקטים פורסם בחדר הנוכחי.");
 }
-
-async function giveSelectedRole(interaction) {
-  const roleId = interaction.values[0];
-  const config = getConfig(interaction.guild.id);
-
-  if (!config.rolePanelRoles.includes(roleId)) {
-    return replyPrivate(
-      interaction,
-      "❌ הרול הזה לא מוגדר כרגע בפאנל."
-    );
-  }
-
-  const role = await interaction.guild.roles
-    .fetch(roleId)
-    .catch(() => null);
-
-  if (!role) {
-    return replyPrivate(
-      interaction,
-      "❌ הרול כבר לא קיים בשרת."
-    );
-  }
-
-  const botMember = interaction.guild.members.me;
-
-  if (
-    !botMember ||
-    !botMember.permissions.has(PermissionFlagsBits.ManageRoles)
-  ) {
-    return replyPrivate(
-      interaction,
-      "❌ חסרה לבוט הרשאת Manage Roles."
-    );
-  }
-
-  if (
-    role.id === interaction.guild.id ||
-    role.managed ||
-    role.position >= botMember.roles.highest.position
-  ) {
-    return replyPrivate(
-      interaction,
-      "❌ הבוט לא יכול להעניק את הרול הזה. בדקו את סדר הרולים."
-    );
-  }
-
-  const member = interaction.member;
-
-  if (member.roles.cache.has(role.id)) {
-    return replyPrivate(
-      interaction,
-      `כבר יש לך את הרול ${role}.`
-    );
-  }
-
-  try {
-    await member.roles.add(role, "Role panel selection");
-
-    return replyPrivate(
-      interaction,
-      `✅ קיבלת את הרול ${role} בהצלחה!`
-    );
-  } catch (error) {
-    console.error("❌ שגיאה בהענקת רול:", error);
-
-    return replyPrivate(
-      interaction,
-      "❌ לא הצלחתי להעניק את הרול. בדקו הרשאות וסדר רולים."
-    );
-  }
-}
-
-// =====================================================
-// TICKET CREATION — ANTI-DUPLICATE
-// =====================================================
 
 async function createTicket(interaction, type) {
-  try {
-    await interaction.deferReply({ ephemeral: true });
-  } catch (error) {
-    if (error.code === 10062 || error.code === 40060) {
-      return;
-    }
-
-    throw error;
-  }
-
-  const lockKey = `${interaction.guild.id}:${interaction.user.id}`;
-
-  if (ticketCreationLocks.has(lockKey)) {
-    return replyPrivate(
-      interaction,
-      "⏳ פתיחת הטיקט שלך כבר מתבצעת. המתן רגע."
-    );
-  }
-
-  ticketCreationLocks.add(lockKey);
-
-  try {
-    return await createTicketUnlocked(interaction, type);
-  } catch (error) {
-    console.error("❌ שגיאה ביצירת טיקט:", error);
-
-    return replyPrivate(
-      interaction,
-      "❌ לא הצלחתי לפתוח את הטיקט. בדקו הרשאות וקטגוריה."
-    );
-  } finally {
-    ticketCreationLocks.delete(lockKey);
-  }
-}
-
-async function createTicketUnlocked(interaction, type) {
   const guild = interaction.guild;
   const user = interaction.user;
   const config = getConfig(guild.id);
+  const key = `${guild.id}:${user.id}`;
 
-  const selected = ticketTypes.find(
-    item => item.value === type
+  const existing = Object.values(db.tickets).find(
+    t => t.guildId === guild.id && t.userId === user.id && !t.closed
   );
 
-  if (!selected) {
-    return replyPrivate(
-      interaction,
-      "❌ סוג הפנייה לא תקין."
-    );
-  }
-
-  const existingTickets = Object.values(db.tickets).filter(
-    ticket =>
-      ticket.guildId === guild.id &&
-      ticket.userId === user.id &&
-      !ticket.closed
-  );
-
-  for (const existing of existingTickets) {
-    const existingChannel = await guild.channels
-      .fetch(existing.channelId)
-      .catch(() => null);
-
-    if (existingChannel) {
-      return replyPrivate(
-        interaction,
-        `❌ כבר יש לך טיקט פתוח: ${existingChannel}`
-      );
-    }
-
-    existing.closed = true;
-    existing.closedAt = Date.now();
-    saveData();
-  }
-
-  const botMember = guild.members.me;
-
-  if (
-    !botMember ||
-    !botMember.permissions.has(PermissionFlagsBits.ManageChannels)
-  ) {
-    return replyPrivate(
-      interaction,
-      "❌ חסרה לבוט הרשאת Manage Channels."
-    );
-  }
-
-  if (config.ticketCategory) {
-    const category = await guild.channels
-      .fetch(config.ticketCategory)
-      .catch(() => null);
-
-    if (!category || category.type !== ChannelType.GuildCategory) {
-      return replyPrivate(
-        interaction,
-        "❌ קטגוריית הטיקטים לא תקינה. תקנו אותה דרך /setup."
-      );
+  if (existing) {
+    const oldChannel = await guild.channels.fetch(existing.channelId).catch(() => null);
+    if (oldChannel) {
+      activeTickets.set(key, existing.channelId);
+      return replyPrivate(interaction, `❌ כבר יש לך טיקט פתוח: ${oldChannel}`);
     }
   }
 
-  const safeName = user.username
-    .toLowerCase()
-    .replace(/[^a-z0-9-]/g, "")
-    .slice(0, 35) || "member";
+  const selected = ticketTypes.find(t => t.value === type);
+  if (!selected) return replyPrivate(interaction, "❌ סוג הפנייה לא תקין.");
 
-  const permissions = [
-    {
-      id: guild.roles.everyone.id,
-      deny: [PermissionFlagsBits.ViewChannel]
-    },
+  const safeName = user.username.toLowerCase().replace(/[^a-z0-9-]/g, "").slice(0, 35) || "member";
+
+  const permissionOverwrites = [
+    { id: guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] },
     {
       id: user.id,
       allow: [
@@ -1300,7 +450,7 @@ async function createTicketUnlocked(interaction, type) {
   ];
 
   if (config.staffRole) {
-    permissions.push({
+    permissionOverwrites.push({
       id: config.staffRole,
       allow: [
         PermissionFlagsBits.ViewChannel,
@@ -1311,18 +461,18 @@ async function createTicketUnlocked(interaction, type) {
     });
   }
 
-  const channelOptions = {
+  const options = {
     name: `ticket-${type}-${safeName}`.slice(0, 95),
     type: ChannelType.GuildText,
-    permissionOverwrites: permissions,
+    permissionOverwrites,
     topic: `פונה: ${user.id} | סוג: ${type}`
   };
 
-  if (config.ticketCategory) {
-    channelOptions.parent = config.ticketCategory;
-  }
+  if (config.ticketCategory) options.parent = config.ticketCategory;
 
-  const channel = await guild.channels.create(channelOptions);
+  const channel = await guild.channels.create(options);
+
+  activeTickets.set(key, channel.id);
 
   db.tickets[channel.id] = {
     guildId: guild.id,
@@ -1331,17 +481,24 @@ async function createTicketUnlocked(interaction, type) {
     type,
     openedAt: Date.now(),
     closed: false,
-    claimedBy: null
+    claimedBy: null,
+    aiHistory: []
   };
 
   saveData();
 
-  const buttons = new ActionRowBuilder().addComponents(
+  const row = new ActionRowBuilder().addComponents(
     new ButtonBuilder()
       .setCustomId("ticket_claim")
       .setLabel("לקיחת טיקט")
       .setEmoji("🛡️")
       .setStyle(ButtonStyle.Primary),
+
+    new ButtonBuilder()
+      .setCustomId("ticket_add_staff")
+      .setLabel("הוספת צוות לפי ID")
+      .setEmoji("👥")
+      .setStyle(ButtonStyle.Secondary),
 
     new ButtonBuilder()
       .setCustomId("ticket_close")
@@ -1350,34 +507,27 @@ async function createTicketUnlocked(interaction, type) {
       .setStyle(ButtonStyle.Danger)
   );
 
-  try {
-    await channel.send({
-      content: `${user}`,
-      embeds: [
-        makeEmbed(
-          `🎫 ${selected.label}`,
-          [
-            `שלום ${user}, הטיקט שלך נפתח בהצלחה.`,
-            "",
-            `**סוג הפנייה:** ${selected.label}`,
-            "📝 כתבו כאן את פרטי הפנייה.",
-            "",
-            "🛡️ צוות פלאפל טייקון יטפל בפנייה שלכם.",
-            "🔒 בסיום הטיפול אפשר לסגור את הטיקט."
-          ].join("\n"),
-          guild
-        )
-      ],
-      components: [buttons]
-    });
-  } catch (error) {
-    console.error("❌ שגיאה בשליחת הודעת הטיקט:", error.message);
-  }
+  await channel.send({
+    // תיוג פותח הטיקט ותפקיד הצוות שהוגדר בהגדרות
+    content: `${user}${config.staffRole ? ` <@&${config.staffRole}>` : ""}`,
+    allowedMentions: {
+      users: [user.id],
+      roles: config.staffRole ? [config.staffRole] : []
+    },
+    embeds: [makeEmbed(`🎫 ${selected.label}`, [
+      `שלום ${user}, הטיקט שלך נפתח בהצלחה.`,
+      "",
+      `**סוג הפנייה:** ${selected.label}`,
+      "📝 כתבו כאן את פרטי הפנייה, כולל מידע רלוונטי.",
+      "",
+      "🤖 עוזר AI זמין עד שאיש צוות ייקח את הטיקט.",
+      "🛡️ ברגע שנציג לוחץ על **לקיחת טיקט**, ה־AI מפסיק להגיב.",
+      "🔒 בסיום הטיפול ניתן לסגור את הטיקט."
+    ].join("\n"), guild)],
+    components: [row]
+  });
 
-  await replyPrivate(
-    interaction,
-    `✅ הטיקט נפתח בהצלחה: ${channel}`
-  );
+  await replyPrivate(interaction, `✅ הטיקט נפתח בהצלחה: ${channel}`);
 
   await sendLog(
     guild,
@@ -1386,9 +536,78 @@ async function createTicketUnlocked(interaction, type) {
   );
 }
 
-// =====================================================
-// TICKET TRANSCRIPT
-// =====================================================
+async function askTicketAI(message, ticket) {
+  if (!OPENAI_API_KEY || !ticket || ticket.closed || ticket.claimedBy) return;
+  if (message.author.bot || message.author.id !== ticket.userId) return;
+  if (aiBusy.has(message.channel.id)) return;
+
+  const last = aiCooldowns.get(message.channel.id) || 0;
+  if (Date.now() - last < 2500) return;
+
+  const text = message.content.trim();
+  if (!text || text.length < 2 || text.startsWith("/")) return;
+
+  aiBusy.add(message.channel.id);
+  aiCooldowns.set(message.channel.id, Date.now());
+
+  try {
+    await message.channel.sendTyping();
+
+    const history = Array.isArray(ticket.aiHistory) ? ticket.aiHistory.slice(-8) : [];
+    history.push({ role: "user", content: text });
+
+    const response = await fetch("https://api.openai.com/v1/responses", {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${OPENAI_API_KEY}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        model: AI_MODEL,
+        instructions: [
+          "אתה עוזר התמיכה האוטומטי של קהילת דיסקורד פלאפל טייקון - IL.",
+          "ענה בעברית, בנימוס, בקצרה ובצורה ברורה. השתמש בעיצוב Discord פשוט.",
+          "אינך יודע פרטים פנימיים על המשחק או על השרת אלא אם המשתמש סיפק אותם.",
+          "אל תמציא נהלים, פקודות, פרסים או מידע. אם אינך בטוח, בקש מהמשתמש להמתין לנציג צוות.",
+          "אל תבקש סיסמאות, טוקנים או פרטים אישיים רגישים.",
+          "אם מדובר בדיווח על משתמש או בהחלטה שרק צוות יכול לקבל, הסבר שנציג צוות יטפל בזה.",
+          "ענה רק לשאלת התמיכה. אין לטעון שאתה בן אדם או איש צוות."
+        ].join(" "),
+        input: history,
+        max_output_tokens: 300
+      })
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      console.error("OpenAI API error:", response.status, errorText.slice(0, 500));
+      return;
+    }
+
+    const data = await response.json();
+
+    const answer = String(data.output_text || (data.output || [])
+      .filter(item => item.type === "message")
+      .flatMap(item => item.content || [])
+      .filter(part => part.type === "output_text")
+      .map(part => part.text || "")
+      .join("\n") || "").trim();
+
+    // אם צוות לקח את הטיקט בזמן שה־AI חשב, לא שולחים תשובה.
+    if (!answer || ticket.claimedBy || ticket.closed || !db.tickets[message.channel.id]) return;
+
+    ticket.aiHistory = [...history, { role: "assistant", content: answer }].slice(-10);
+    saveData();
+
+    await message.channel.send({
+      embeds: [makeEmbed("🤖 עוזר התמיכה | AI", answer.slice(0, 4000), message.guild)]
+    });
+  } catch (error) {
+    console.error("שגיאת עוזר AI:", error.message);
+  } finally {
+    aiBusy.delete(message.channel.id);
+  }
+}
 
 async function buildTranscript(channel) {
   const messages = [];
@@ -1408,9 +627,7 @@ async function buildTranscript(channel) {
     if (batch.size < 100) break;
   }
 
-  messages.sort(
-    (a, b) => a.createdTimestamp - b.createdTimestamp
-  );
+  messages.sort((a, b) => a.createdTimestamp - b.createdTimestamp);
 
   let transcript = [
     `תמלול טיקט — ${channel.name}`,
@@ -1421,21 +638,16 @@ async function buildTranscript(channel) {
   ].join("\n");
 
   for (const message of messages) {
-    const date = new Date(
-      message.createdTimestamp
-    ).toLocaleString("he-IL", {
+    const date = new Date(message.createdTimestamp).toLocaleString("he-IL", {
       timeZone: "Asia/Jerusalem"
     });
 
-    transcript +=
-      `[${date}] ${message.author.tag} (${message.author.id})\n`;
+    transcript += `[${date}] ${message.author.tag} (${message.author.id})\n`;
 
-    if (message.content) {
-      transcript += message.content + "\n";
-    }
+    if (message.content) transcript += message.content + "\n";
 
-    for (const attachment of message.attachments.values()) {
-      transcript += `קובץ מצורף: ${attachment.url}\n`;
+    for (const a of message.attachments.values()) {
+      transcript += `קובץ מצורף: ${a.url}\n`;
     }
 
     transcript += "\n";
@@ -1444,152 +656,75 @@ async function buildTranscript(channel) {
   return Buffer.from(transcript, "utf8");
 }
 
-// =====================================================
-// CLOSE TICKET — ANTI-DUPLICATE
-// =====================================================
-
 async function closeTicket(interaction) {
   const channel = interaction.channel;
   const ticket = db.tickets[channel.id];
 
   if (!ticket || ticket.closed) {
-    return replyPrivate(
-      interaction,
-      "❌ הטיקט הזה כבר סגור או לא נמצא."
-    );
+    return replyPrivate(interaction, "❌ הטיקט הזה לא פתוח.");
   }
 
-  const lockKey = channel.id;
+  const owner = ticket.userId === interaction.user.id;
 
-  if (ticketClosingLocks.has(lockKey)) {
-    return replyPrivate(
-      interaction,
-      "⏳ סגירת הטיקט כבר מתבצעת."
-    );
+  if (!owner && !isStaff(interaction.member)) {
+    return replyPrivate(interaction, "❌ רק פותח הטיקט או איש צוות מורשה יכולים לסגור אותו.");
   }
 
-  const isOwner = ticket.userId === interaction.user.id;
+  await interaction.reply({ content: "🔒 הטיקט נסגר. מכין תמלול...", ephemeral: true });
 
-  if (!isOwner && !isStaff(interaction.member)) {
-    return replyPrivate(
-      interaction,
-      "❌ רק פותח הטיקט או איש צוות מורשה יכולים לסגור אותו."
-    );
-  }
+  ticket.closed = true;
+  ticket.closedAt = Date.now();
+  ticket.closedBy = interaction.user.id;
 
-  ticketClosingLocks.add(lockKey);
+  activeTickets.delete(`${interaction.guild.id}:${ticket.userId}`);
+  saveData();
 
-  try {
-    await interaction.deferReply({ ephemeral: true });
+  const transcript = await buildTranscript(channel);
 
-    ticket.closed = true;
-    ticket.closedAt = Date.now();
-    ticket.closedBy = interaction.user.id;
+  await sendLog(interaction.guild, "📑 טיקט נסגר", [
+    `פותח הטיקט: <@${ticket.userId}>`,
+    `סוג הפנייה: ${ticket.type}`,
+    `נסגר על ידי: ${interaction.user}`,
+    `משך הטיפול: ${Math.round((Date.now() - ticket.openedAt) / 60000)} דקות`,
+    "התמלול מצורף."
+  ].join("\n"), [
+    { attachment: transcript, name: `transcript-${channel.id}.txt` }
+  ]);
 
-    saveData();
+  const user = await client.users.fetch(ticket.userId).catch(() => null);
 
-    await replyPrivate(
-      interaction,
-      "🔒 הטיקט נסגר. מכין תמלול..."
-    );
+  if (user) {
+    const row = new ActionRowBuilder();
 
-    const transcript = await buildTranscript(channel);
-
-    await sendLog(
-      interaction.guild,
-      "📑 טיקט נסגר",
-      [
-        `פותח הטיקט: <@${ticket.userId}>`,
-        `סוג הפנייה: ${ticket.type}`,
-        `נסגר על ידי: ${interaction.user}`,
-        `משך הטיפול: ${Math.round(
-          (Date.now() - ticket.openedAt) / 60000
-        )} דקות`
-      ].join("\n"),
-      [
-        {
-          attachment: transcript,
-          name: `transcript-${channel.id}.txt`
-        }
-      ]
-    );
-
-    const user = await client.users
-      .fetch(ticket.userId)
-      .catch(() => null);
-
-    if (user) {
-      const row = new ActionRowBuilder();
-
-      for (let score = 1; score <= 5; score++) {
-        row.addComponents(
-          new ButtonBuilder()
-            .setCustomId(`rate_${channel.id}_${score}`)
-            .setLabel(`${score} ⭐`)
-            .setStyle(
-              score >= 4
-                ? ButtonStyle.Success
-                : ButtonStyle.Secondary
-            )
-        );
-      }
-
-      await user.send({
-        embeds: [
-          makeEmbed(
-            "⭐ איך היה השירות שקיבלת?",
-            "הטיקט שלך נסגר. נשמח אם תדרג את השירות בין 1 ל־5 כוכבים.",
-            interaction.guild
-          )
-        ],
-        components: [row]
-      }).catch(() => null);
+    for (let score = 1; score <= 5; score++) {
+      row.addComponents(new ButtonBuilder()
+        .setCustomId(`rate_${channel.id}_${score}`)
+        .setLabel(`${score} ⭐`)
+        .setStyle(score >= 4 ? ButtonStyle.Success : ButtonStyle.Secondary));
     }
 
-    setTimeout(() => {
-      channel.delete("הטיקט נסגר").catch(() => null);
-    }, 5000);
-  } catch (error) {
-    console.error("❌ שגיאה בסגירת טיקט:", error.message);
-  } finally {
-    ticketClosingLocks.delete(lockKey);
+    await user.send({
+      embeds: [makeEmbed(
+        "⭐ איך היה השירות שקיבלת?",
+        "הטיקט שלך נסגר. נשמח אם תדרג את השירות בין 1 ל־5 כוכבים.",
+        interaction.guild
+      )],
+      components: [row]
+    }).catch(() => null);
   }
-}
 
-// =====================================================
-// RATING SYSTEM
-// =====================================================
+  setTimeout(() => channel.delete("הטיקט נסגר").catch(() => null), 5000);
+}
 
 async function rateTicket(interaction, channelId, score) {
   const ticket = db.tickets[channelId];
 
-  if (!ticket) {
-    return replyPrivate(interaction, "❌ הטיקט לא נמצא.");
-  }
-
-  if (ticket.userId !== interaction.user.id) {
-    return replyPrivate(
-      interaction,
-      "❌ רק פותח הטיקט יכול לדרג."
-    );
-  }
-
-  if (!ticket.closed) {
-    return replyPrivate(
-      interaction,
-      "❌ אפשר לדרג רק אחרי סגירת הטיקט."
-    );
-  }
-
-  if (db.ratings[channelId]) {
-    return replyPrivate(
-      interaction,
-      "כבר דירגת את השירות. תודה! 🟠"
-    );
-  }
+  if (!ticket) return replyPrivate(interaction, "❌ הטיקט לא נמצא.");
+  if (ticket.userId !== interaction.user.id) return replyPrivate(interaction, "❌ רק פותח הטיקט יכול לדרג.");
+  if (!ticket.closed) return replyPrivate(interaction, "❌ אפשר לדרג רק אחרי סגירת הטיקט.");
+  if (db.ratings[channelId]) return replyPrivate(interaction, "כבר דירגת את השירות. תודה! 🟠");
 
   db.ratings[channelId] = {
-    guildId: ticket.guildId,
     userId: interaction.user.id,
     score,
     ratedAt: Date.now()
@@ -1603,77 +738,50 @@ async function rateTicket(interaction, channelId, score) {
     components: []
   });
 
-  const guild = await client.guilds
-    .fetch(ticket.guildId)
-    .catch(() => null);
-
+  const guild = await client.guilds.fetch(ticket.guildId).catch(() => null);
   if (!guild) return;
 
   const config = getConfig(guild.id);
-
-  const target = await fetchTextChannel(
-    guild,
-    config.ratingChannel || config.logChannel
-  );
+  const target = await fetchTextChannel(guild, config.ratingChannel || config.logChannel);
 
   if (target) {
     await target.send({
-      embeds: [
-        makeEmbed(
-          "⭐ דירוג שירות חדש",
-          [
-            `משתמש: <@${interaction.user.id}>`,
-            `דירוג: ${"⭐".repeat(score)} (${score}/5)`,
-            `מזהה טיקט: ${channelId}`,
-            `איש צוות: ${
-              ticket.claimedBy
-                ? `<@${ticket.claimedBy}>`
-                : "לא נלקח על ידי צוות"
-            }`
-          ].join("\n"),
-          guild
-        )
-      ]
-    }).catch(() => null);
+      embeds: [makeEmbed("⭐ דירוג שירות חדש", [
+        `משתמש: <@${interaction.user.id}>`,
+        `דירוג: ${"⭐".repeat(score)} (${score}/5)`,
+        `מזהה טיקט: ${channelId}`,
+        `איש צוות: ${ticket.claimedBy ? `<@${ticket.claimedBy}>` : "לא נלקח על ידי צוות"}`
+      ].join("\n"), guild)]
+    });
   }
 }
 
-// =====================================================
-// GIVEAWAYS
-// =====================================================
+// -------------------- הגרלות --------------------
 
 async function createGiveaway(interaction) {
-  await interaction.deferReply({ ephemeral: true });
-
   const prize = interaction.options.getString("prize");
   const minutes = interaction.options.getInteger("minutes");
   const winnerCount = interaction.options.getInteger("winners");
   const endsAt = Date.now() + minutes * 60000;
 
+  const embed = makeEmbed("🎉 הגרלה חדשה!", [
+    `🎁 **הפרס:** ${prize}`,
+    `👤 נוצרה על ידי: ${interaction.user}`,
+    `⏰ מסתיימת: <t:${Math.floor(endsAt / 1000)}:R>`,
+    "👥 משתתפים: 0",
+    "",
+    "לחצו על הכפתור כדי להשתתף!"
+  ].join("\n"), interaction.guild);
+
   const message = await interaction.channel.send({
-    embeds: [
-      makeEmbed(
-        "🎉 הגרלה חדשה!",
-        [
-          `🎁 **הפרס:** ${prize}`,
-          `👤 נוצרה על ידי: ${interaction.user}`,
-          `⏰ מסתיימת: <t:${Math.floor(endsAt / 1000)}:R>`,
-          "👥 משתתפים: 0",
-          "",
-          "לחצו על הכפתור כדי להשתתף!"
-        ].join("\n"),
-        interaction.guild
-      )
-    ],
-    components: [
-      new ActionRowBuilder().addComponents(
-        new ButtonBuilder()
-          .setCustomId("giveaway_join")
-          .setLabel("השתתפות בהגרלה")
-          .setEmoji("🎉")
-          .setStyle(ButtonStyle.Success)
-      )
-    ]
+    embeds: [embed],
+    components: [new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId("giveaway_join")
+        .setLabel("השתתפות בהגרלה")
+        .setEmoji("🎉")
+        .setStyle(ButtonStyle.Success)
+    )]
   });
 
   db.giveaways[message.id] = {
@@ -1689,159 +797,80 @@ async function createGiveaway(interaction) {
   saveData();
   scheduleGiveaway(message.id);
 
-  await replyPrivate(
-    interaction,
-    "🎉 ההגרלה נוצרה בהצלחה!"
-  );
+  await replyPrivate(interaction, "🎉 ההגרלה נוצרה בהצלחה!");
 }
 
 function scheduleGiveaway(messageId) {
   const giveaway = db.giveaways[messageId];
-
   if (!giveaway || giveaway.ended) return;
 
-  if (runningTimers.has(messageId)) {
-    clearTimeout(runningTimers.get(messageId));
-  }
+  if (runningTimers.has(messageId)) clearTimeout(runningTimers.get(messageId));
 
-  const remaining = Math.max(
-    0,
-    giveaway.endsAt - Date.now()
-  );
+  const remaining = Math.max(0, giveaway.endsAt - Date.now());
 
-  runningTimers.set(
-    messageId,
-    setTimeout(() => {
-      endGiveaway(messageId).catch(console.error);
-    }, Math.min(remaining, 2147483647))
-  );
+  runningTimers.set(messageId, setTimeout(() => endGiveaway(messageId), remaining));
 }
 
 async function endGiveaway(messageId) {
   const giveaway = db.giveaways[messageId];
+  if (!giveaway || giveaway.ended) return;
 
-  if (
-    !giveaway ||
-    giveaway.ended ||
-    giveawayEnding.has(messageId)
-  ) {
-    return;
+  giveaway.ended = true;
+  saveData();
+  runningTimers.delete(messageId);
+
+  const guild = await client.guilds.fetch(giveaway.guildId).catch(() => null);
+  if (!guild) return;
+
+  const channel = await guild.channels.fetch(giveaway.channelId).catch(() => null);
+  if (!channel?.isTextBased()) return;
+
+  const participants = [...giveaway.participants];
+
+  for (let i = participants.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [participants[i], participants[j]] = [participants[j], participants[i]];
   }
 
-  giveawayEnding.add(messageId);
+  const winners = participants.slice(0, giveaway.winnerCount);
+  const result = winners.length ? winners.map(id => `<@${id}>`).join(", ") : "לא היו משתתפים בהגרלה.";
 
-  try {
-    if (Date.now() < giveaway.endsAt) {
-      scheduleGiveaway(messageId);
-      return;
-    }
+  const message = await channel.messages.fetch(messageId).catch(() => null);
 
-    giveaway.ended = true;
-    saveData();
-
-    runningTimers.delete(messageId);
-
-    const guild = await client.guilds
-      .fetch(giveaway.guildId)
-      .catch(() => null);
-
-    if (!guild) return;
-
-    const channel = await guild.channels
-      .fetch(giveaway.channelId)
-      .catch(() => null);
-
-    if (!channel?.isTextBased()) return;
-
-    const participants = [
-      ...(giveaway.participants || [])
-    ];
-
-    for (let i = participants.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-
-      [
-        participants[i],
-        participants[j]
-      ] = [
-        participants[j],
-        participants[i]
-      ];
-    }
-
-    const winners = participants.slice(
-      0,
-      Math.min(
-        giveaway.winnerCount || 1,
-        participants.length
-      )
-    );
-
-    const result = winners.length
-      ? winners.map(id => `<@${id}>`).join(", ")
-      : "לא היו משתתפים בהגרלה.";
-
-    const message = await channel.messages
-      .fetch(messageId)
-      .catch(() => null);
-
-    if (message) {
-      await message.edit({
-        embeds: [
-          makeEmbed(
-            "🏆 ההגרלה הסתיימה!",
-            [
-              `🎁 פרס: ${giveaway.prize}`,
-              `👥 משתתפים: ${participants.length}`,
-              `🏆 זוכים: ${result}`
-            ].join("\n"),
-            guild
-          )
-        ],
-        components: []
-      }).catch(() => null);
-    }
-
-    await channel.send({
-      embeds: [
-        makeEmbed(
-          "🎉 תוצאות ההגרלה",
-          `🏆 זוכים: ${result}\n🎁 פרס: ${giveaway.prize}`,
-          guild
-        )
-      ]
+  if (message) {
+    await message.edit({
+      embeds: [makeEmbed(
+        "🏆 ההגרלה הסתיימה!",
+        `🎁 פרס: ${giveaway.prize}\n👥 משתתפים: ${participants.length}\n🏆 זוכים: ${result}`,
+        guild
+      )],
+      components: []
     }).catch(() => null);
-  } finally {
-    giveawayEnding.delete(messageId);
   }
+
+  await channel.send({
+    embeds: [makeEmbed("🎉 תוצאות ההגרלה", `🏆 זוכים: ${result}\n🎁 פרס: ${giveaway.prize}`, guild)]
+  }).catch(() => null);
 }
 
-// =====================================================
-// DROPS
-// =====================================================
+// -------------------- דרופים --------------------
 
 async function createDrop(interaction) {
-  await interaction.deferReply({ ephemeral: true });
-
   const prize = interaction.options.getString("prize");
 
   const message = await interaction.channel.send({
-    embeds: [
-      makeEmbed(
-        "🎁 דרופ חדש!",
-        `🏆 **הפרס:** ${prize}\n\nהראשון שלוחץ על הכפתור זוכה!`,
-        interaction.guild
-      )
-    ],
-    components: [
-      new ActionRowBuilder().addComponents(
-        new ButtonBuilder()
-          .setCustomId("drop_claim")
-          .setLabel("מימוש הדרופ")
-          .setEmoji("🎁")
-          .setStyle(ButtonStyle.Success)
-      )
-    ]
+    embeds: [makeEmbed(
+      "🎁 דרופ חדש!",
+      `🏆 **הפרס:** ${prize}\n\nהראשון שלוחץ על הכפתור וזוכה — זוכה בפרס!`,
+      interaction.guild
+    )],
+    components: [new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId("drop_claim")
+        .setLabel("מימוש הדרופ")
+        .setEmoji("🎁")
+        .setStyle(ButtonStyle.Success)
+    )]
   });
 
   db.drops[message.id] = {
@@ -1852,74 +881,22 @@ async function createDrop(interaction) {
   };
 
   saveData();
-
   await replyPrivate(interaction, "🎁 הדרופ פורסם!");
 }
 
-// =====================================================
-// CLEAR COMMAND HANDLER
-// =====================================================
-
-async function clearMessages(interaction) {
-  const amount = interaction.options.getInteger("amount");
-  const channel = interaction.channel;
-
-  if (
-    !channel ||
-    !channel.isTextBased() ||
-    typeof channel.bulkDelete !== "function"
-  ) {
-    return replyPrivate(
-      interaction,
-      "❌ אפשר להשתמש בפקודה רק בחדר טקסט רגיל."
-    );
-  }
-
-  const botMember = interaction.guild.members.me;
-
-  if (
-    !botMember ||
-    !channel.permissionsFor(botMember)?.has(
-      PermissionFlagsBits.ManageMessages
-    )
-  ) {
-    return replyPrivate(
-      interaction,
-      "❌ חסרה לבוט הרשאת Manage Messages בחדר הזה."
-    );
-  }
-
-  await interaction.deferReply({ ephemeral: true });
-
-  try {
-    const deleted = await channel.bulkDelete(amount, true);
-
-    return replyPrivate(
-      interaction,
-      `🧹 נמחקו ${deleted.size} הודעות בהצלחה.`
-    );
-  } catch (error) {
-    console.error("❌ שגיאה בניקוי הודעות:", error);
-
-    return replyPrivate(
-      interaction,
-      "❌ לא הצלחתי למחוק את ההודעות. בדקו את הרשאות הבוט."
-    );
-  }
-}
-
-// =====================================================
-// ANTI-SPAM — NO AI
-// =====================================================
+// -------------------- אנטי ספאם --------------------
 
 client.on("messageCreate", async message => {
   if (!message.guild || message.author.bot) return;
 
-  const key = `${message.guild.id}:${message.author.id}`;
-  const now = Date.now();
+  const ticket = db.tickets[message.channel.id];
+  if (ticket && !ticket.closed && !ticket.claimedBy) {
+    void askTicketAI(message, ticket);
+  }
 
-  const recent = (spamMessages.get(key) || [])
-    .filter(timestamp => now - timestamp < 7000);
+  const now = Date.now();
+  const key = `${message.guild.id}:${message.author.id}`;
+  const recent = (spamMessages.get(key) || []).filter(t => now - t < 7000);
 
   recent.push(now);
   spamMessages.set(key, recent);
@@ -1930,16 +907,8 @@ client.on("messageCreate", async message => {
     try {
       const member = message.member;
 
-      if (
-        member &&
-        !isStaff(member) &&
-        member.moderatable
-      ) {
-        await member.timeout(
-          60000,
-          "זוהתה הצפת הודעות"
-        );
-
+      if (member && !isStaff(member) && member.moderatable) {
+        await member.timeout(60000, "זוהתה הצפת הודעות");
         await sendSecurityLog(
           message.guild,
           "🚨 אנטי־ספאם",
@@ -1947,251 +916,155 @@ client.on("messageCreate", async message => {
         );
       }
     } catch (error) {
-      console.error("❌ אנטי־ספאם:", error.message);
+      console.error("אנטי־ספאם:", error.message);
     }
   }
 });
 
-// =====================================================
-// BASIC ANTI-NUKE ALERTS
-// =====================================================
+// -------------------- התראות אנטי-ניוק --------------------
 
-async function monitorDestructiveAction(
-  guild,
-  action,
-  targetName
-) {
+async function monitorDestructiveAction(guild, action, targetName) {
   const key = `${guild.id}:${action}`;
-
-  const recent = (
-    destructiveActions.get(key) || []
-  ).filter(timestamp => Date.now() - timestamp < 10000);
+  const recent = (destructiveActions.get(key) || []).filter(t => Date.now() - t < 10000);
 
   recent.push(Date.now());
   destructiveActions.set(key, recent);
 
   if (recent.length >= 3) {
-    await sendSecurityLog(
-      guild,
-      "🚨 התראת אבטחה — פעילות חריגה",
-      [
-        `פעולה: ${action}`,
-        `פריט אחרון: ${targetName}`,
-        `מספר פעולות בעשר שניות: ${recent.length}`,
-        "בדקו את יומן הביקורת של השרת."
-      ].join("\n")
-    );
+    await sendSecurityLog(guild, "🚨 התראת אבטחה — פעילות חריגה", [
+      `פעולה: ${action}`,
+      `פריט אחרון: ${targetName}`,
+      `מספר פעולות בעשר שניות: ${recent.length}`,
+      "בדקו את יומן הביקורת של השרת."
+    ].join("\n"));
 
     destructiveActions.set(key, []);
   }
 }
 
 client.on("channelDelete", channel => {
-  if (channel.guild) {
-    void monitorDestructiveAction(
-      channel.guild,
-      "מחיקת חדר",
-      channel.name
-    );
-  }
+  if (channel.guild) void monitorDestructiveAction(channel.guild, "מחיקת חדר", channel.name);
 });
 
 client.on("roleDelete", role => {
-  void monitorDestructiveAction(
-    role.guild,
-    "מחיקת תפקיד",
-    role.name
-  );
+  void monitorDestructiveAction(role.guild, "מחיקת תפקיד", role.name);
 });
 
-// =====================================================
-// INTERACTION HANDLER — ONE LISTENER
-// =====================================================
+// -------------------- אינטראקציות --------------------
 
 client.on("interactionCreate", async interaction => {
-  if (handledInteractions.has(interaction.id)) return;
-
-  handledInteractions.add(interaction.id);
-
-  if (handledInteractions.size > 5000) {
-    const oldestIds = [
-      ...handledInteractions
-    ].slice(0, 2000);
-
-    for (const id of oldestIds) {
-      handledInteractions.delete(id);
-    }
-  }
-
   try {
-    // ===============================================
-    // SLASH COMMANDS
-    // ===============================================
-
     if (interaction.isChatInputCommand()) {
       const { commandName } = interaction;
 
-      if (commandName === "setup") {
-        return showSetupMenu(interaction);
-      }
-
-      if (commandName === "panel-tickets") {
-        return createTicketPanel(interaction);
-      }
-
-      if (commandName === "panel-verification") {
-        return createVerifyPanel(interaction);
-      }
-
-      if (commandName === "panel-roles") {
-        return createRolePanel(interaction);
-      }
+      if (commandName === "setup") return showSetupMenu(interaction);
+      if (commandName === "panel-tickets") return createTicketPanel(interaction);
+      if (commandName === "panel-verification") return createVerifyPanel(interaction);
 
       if (commandName === "say") {
         const channel = interaction.options.getChannel("channel");
-        const content = interaction.options.getString("message");
+        const message = interaction.options.getString("message");
 
-        if (!channel?.isTextBased()) {
-          return replyPrivate(
-            interaction,
-            "❌ יש לבחור חדר טקסט."
-          );
+        if (!channel.isTextBased()) return replyPrivate(interaction, "❌ יש לבחור חדר טקסט.");
+
+        await channel.send({ content: message, allowedMentions: { parse: [] } });
+        return replyPrivate(interaction, "✅ ההודעה נשלחה!");
+      }
+
+      if (commandName === "clear") {
+        const amount = interaction.options.getInteger("amount", true);
+
+        if (!interaction.channel?.isTextBased() || !interaction.channel.bulkDelete) {
+          return replyPrivate(interaction, "❌ הפקודה זמינה רק בחדר טקסט רגיל.");
         }
 
         await interaction.deferReply({ ephemeral: true });
 
-        await channel.send({
-          content,
-          allowedMentions: { parse: [] }
-        });
-
-        return replyPrivate(
-          interaction,
-          "✅ ההודעה נשלחה!"
-        );
+        try {
+          const deleted = await interaction.channel.bulkDelete(amount, true);
+          return interaction.editReply(
+            `🧹 נמחקו **${deleted.size}** הודעות מהחדר. הודעות בנות יותר מ־14 יום לא נמחקות בפעולה הזו.`
+          );
+        } catch (error) {
+          console.error("שגיאה בפקודת clear:", error.message);
+          return interaction.editReply("❌ לא הצלחתי למחוק הודעות. בדקו שלבוט יש הרשאת **ניהול הודעות** בחדר.");
+        }
       }
 
       if (commandName === "embed") {
         const channel = interaction.options.getChannel("channel");
 
-        if (!channel?.isTextBased()) {
-          return replyPrivate(
-            interaction,
-            "❌ יש לבחור חדר טקסט."
-          );
-        }
-
-        await interaction.deferReply({ ephemeral: true });
+        if (!channel.isTextBased()) return replyPrivate(interaction, "❌ יש לבחור חדר טקסט.");
 
         await channel.send({
-          embeds: [
-            makeEmbed(
-              interaction.options.getString("title"),
-              interaction.options.getString("message"),
-              interaction.guild
-            )
-          ],
+          embeds: [makeEmbed(
+            interaction.options.getString("title"),
+            interaction.options.getString("message"),
+            interaction.guild
+          )],
           allowedMentions: { parse: [] }
         });
 
-        return replyPrivate(
-          interaction,
-          "✅ ההודעה המעוצבת נשלחה!"
-        );
+        return replyPrivate(interaction, "✅ ההודעה המעוצבת נשלחה!");
       }
 
-      // 🧹 CLEAR COMMAND
-      if (commandName === "clear") {
-        return clearMessages(interaction);
-      }
-
-      if (commandName === "giveaway") {
-        return createGiveaway(interaction);
-      }
-
-      if (commandName === "drop") {
-        return createDrop(interaction);
-      }
+      if (commandName === "giveaway") return createGiveaway(interaction);
+      if (commandName === "drop") return createDrop(interaction);
 
       if (commandName === "ticket-stats") {
-        const scores = Object.values(db.ratings).filter(
-          item =>
-            !item.guildId ||
-            item.guildId === interaction.guild.id
-        );
-
+        const scores = Object.values(db.ratings);
         const average = scores.length
-          ? (
-              scores.reduce(
-                (sum, item) => sum + item.score,
-                0
-              ) / scores.length
-            ).toFixed(2)
+          ? (scores.reduce((sum, item) => sum + item.score, 0) / scores.length).toFixed(2)
           : "אין עדיין דירוגים";
 
-        const tickets = Object.values(db.tickets).filter(
-          item => item.guildId === interaction.guild.id
-        );
-
-        const openTickets = tickets.filter(
-          item => !item.closed
-        ).length;
-
-        const closedTickets = tickets.filter(
-          item => item.closed
-        ).length;
-
         return interaction.reply({
-          embeds: [
-            makeEmbed(
-              "📊 נתוני טיקטים ושירות",
-              [
-                `🎫 טיקטים בסך הכול: **${tickets.length}**`,
-                `🟢 טיקטים פתוחים: **${openTickets}**`,
-                `🔒 טיקטים סגורים: **${closedTickets}**`,
-                `⭐ מספר דירוגים: **${scores.length}**`,
-                `📈 ממוצע דירוגים: **${average}**`
-              ].join("\n"),
-              interaction.guild
-            )
-          ],
+          embeds: [makeEmbed(
+            "⭐ נתוני שירות",
+            `מספר דירוגים: **${scores.length}**\nממוצע כוכבים: **${average}**`,
+            interaction.guild
+          )],
           ephemeral: true
         });
       }
     }
 
-    // ===============================================
-    // STRING SELECT MENUS
-    // ===============================================
-
     if (interaction.isStringSelectMenu()) {
       if (interaction.customId === "setup_choose_setting") {
-        return showSetupPicker(
-          interaction,
-          interaction.values[0]
-        );
+        return showSetupPicker(interaction, interaction.values[0]);
       }
 
       if (interaction.customId === "ticket_select") {
-        return createTicket(
-          interaction,
-          interaction.values[0]
-        );
-      }
-
-      if (interaction.customId === "role_panel_select") {
-        return giveSelectedRole(interaction);
+        return createTicket(interaction, interaction.values[0]);
       }
     }
 
-    // ===============================================
-    // CHANNEL SELECT MENU
-    // ===============================================
+    if (interaction.isChannelSelectMenu() && interaction.customId.startsWith("setup_channel|")) {
+      const setting = interaction.customId.split("|")[1];
+      const selectedId = interaction.values[0];
+      const config = getConfig(interaction.guild.id);
 
-    if (
-      interaction.isChannelSelectMenu() &&
-      interaction.customId.startsWith("setup_channel|")
-    ) {
+      config[setting] = selectedId;
+      saveData();
+
+      await interaction.update({
+        embeds: [makeEmbed(
+          "✅ ההגדרה נשמרה",
+          `${configOptions.find(x => x.value === setting)?.label || setting} עודכן ל־<#${selectedId}>.`,
+          interaction.guild
+        )],
+        components: [new ActionRowBuilder().addComponents(
+          new ButtonBuilder()
+            .setCustomId("setup_back")
+            .setLabel("חזרה להגדרות")
+            .setEmoji("↩️")
+            .setStyle(ButtonStyle.Secondary)
+        )]
+      });
+
+      return;
+    }
+
+    if (interaction.isRoleSelectMenu() && interaction.customId.startsWith("setup_role|")) {
       const setting = interaction.customId.split("|")[1];
       const selectedId = interaction.values[0];
 
@@ -2199,377 +1072,248 @@ client.on("interactionCreate", async interaction => {
       saveData();
 
       await interaction.update({
-        embeds: [
-          makeEmbed(
-            "✅ ההגדרה נשמרה",
-            `${configOptions.find(item => item.value === setting)?.label || setting} עודכן ל־<#${selectedId}>.`,
-            interaction.guild
-          )
-        ],
-        components: [
-          new ActionRowBuilder().addComponents(
-            new ButtonBuilder()
-              .setCustomId("setup_back")
-              .setLabel("חזרה להגדרות")
-              .setEmoji("↩️")
-              .setStyle(ButtonStyle.Secondary)
-          )
-        ]
+        embeds: [makeEmbed(
+          "✅ ההגדרה נשמרה",
+          `${configOptions.find(x => x.value === setting)?.label || setting} עודכן ל־<@&${selectedId}>.`,
+          interaction.guild
+        )],
+        components: [new ActionRowBuilder().addComponents(
+          new ButtonBuilder()
+            .setCustomId("setup_back")
+            .setLabel("חזרה להגדרות")
+            .setEmoji("↩️")
+            .setStyle(ButtonStyle.Secondary)
+        )]
       });
 
       return;
     }
 
-    // ===============================================
-    // ROLE SELECT MENU
-    // ===============================================
+    // טופס הוספת איש צוות לטיקט לפי ID
+    if (interaction.isModalSubmit() && interaction.customId === "ticket_add_staff_modal") {
+      const ticket = db.tickets[interaction.channel.id];
 
-    if (
-      interaction.isRoleSelectMenu() &&
-      interaction.customId.startsWith("setup_role|")
-    ) {
-      const setting = interaction.customId.split("|")[1];
-      const selectedId = interaction.values[0];
+      if (!ticket || ticket.closed) {
+        return replyPrivate(interaction, "❌ הטיקט לא פתוח.");
+      }
 
-      getConfig(interaction.guild.id)[setting] = selectedId;
-      saveData();
+      if (!isStaff(interaction.member)) {
+        return replyPrivate(interaction, "❌ רק צוות מורשה יכול להוסיף איש צוות לטיקט.");
+      }
 
-      await interaction.update({
-        embeds: [
-          makeEmbed(
-            "✅ ההגדרה נשמרה",
-            `${configOptions.find(item => item.value === setting)?.label || setting} עודכן ל־<@&${selectedId}>.`,
-            interaction.guild
-          )
-        ],
-        components: [
-          new ActionRowBuilder().addComponents(
-            new ButtonBuilder()
-              .setCustomId("setup_back")
-              .setLabel("חזרה להגדרות")
-              .setEmoji("↩️")
-              .setStyle(ButtonStyle.Secondary)
-          )
-        ]
+      const staffId = interaction.fields.getTextInputValue("staff_user_id").trim();
+
+      if (!/^\d{17,20}$/.test(staffId)) {
+        return replyPrivate(interaction, "❌ מזהה המשתמש לא תקין. צריך להדביק User ID של דיסקורד.");
+      }
+
+      const member = await interaction.guild.members.fetch(staffId).catch(() => null);
+
+      if (!member) {
+        return replyPrivate(interaction, "❌ לא מצאתי משתמש כזה בשרת.");
+      }
+
+      if (!isStaff(member) && member.id !== interaction.guild.ownerId) {
+        return replyPrivate(interaction, "❌ המשתמש הזה אינו בעל תפקיד צוות שהוגדר בבוט.");
+      }
+
+      await interaction.channel.permissionOverwrites.edit(member.id, {
+        ViewChannel: true,
+        SendMessages: true,
+        ReadMessageHistory: true,
+        AttachFiles: true
       });
 
-      return;
+      await interaction.channel.send({
+        embeds: [makeEmbed(
+          "👥 איש צוות נוסף לטיקט",
+          `${member} נוסף/ה לטיפול בטיקט על ידי ${interaction.user}.`,
+          interaction.guild
+        )]
+      });
+
+      return replyPrivate(interaction, `✅ ${member.user.tag} קיבל גישה לטיקט.`);
     }
 
     if (!interaction.isButton()) return;
-
     const id = interaction.customId;
 
-    // ===============================================
-    // BACK TO SETUP
-    // ===============================================
-
-    if (id === "setup_back") {
-      return showSetupMenu(interaction, true);
-    }
-
-    // ===============================================
-    // VERIFICATION — ANTI-DUPLICATE
-    // ===============================================
+    if (id === "setup_back") return showSetupMenu(interaction, true);
 
     if (id === "verify_member") {
-      const lockKey =
-        `${interaction.guild.id}:${interaction.user.id}`;
+      const config = getConfig(interaction.guild.id);
 
-      if (verificationLocks.has(lockKey)) {
-        return replyPrivate(
-          interaction,
-          "⏳ האימות שלך כבר מתבצע."
-        );
+      if (!config.memberRole) {
+        return replyPrivate(interaction, "❌ קודם הגדירו תפקיד אימות דרך /setup.");
       }
 
-      verificationLocks.add(lockKey);
+      const role = await interaction.guild.roles.fetch(config.memberRole).catch(() => null);
 
-      try {
-        const config = getConfig(interaction.guild.id);
-
-        if (!config.memberRole) {
-          return replyPrivate(
-            interaction,
-            "❌ קודם הגדירו תפקיד אימות דרך /setup."
-          );
-        }
-
-        const role = await interaction.guild.roles
-          .fetch(config.memberRole)
-          .catch(() => null);
-
-        if (!role) {
-          return replyPrivate(
-            interaction,
-            "❌ תפקיד האימות לא נמצא."
-          );
-        }
-
-        if (interaction.member.roles.cache.has(role.id)) {
-          return replyPrivate(
-            interaction,
-            "✅ אתם כבר מאומתים!"
-          );
-        }
-
-        const botMember = interaction.guild.members.me;
-
-        if (
-          !botMember ||
-          !botMember.permissions.has(
-            PermissionFlagsBits.ManageRoles
-          ) ||
-          role.managed ||
-          role.position >= botMember.roles.highest.position
-        ) {
-          return replyPrivate(
-            interaction,
-            "❌ הבוט לא יכול להעניק את תפקיד האימות. בדקו הרשאות וסדר רולים."
-          );
-        }
-
-        await interaction.member.roles.add(role);
-
-        db.verified[
-          `${interaction.guild.id}:${interaction.user.id}`
-        ] = Date.now();
-
-        saveData();
-
-        await sendLog(
-          interaction.guild,
-          "🛡️ אימות משתמש",
-          `${interaction.user.tag} השלים אימות.`
-        );
-
-        return replyPrivate(
-          interaction,
-          "✅ האימות הושלם! ברוכים הבאים לקהילה 🟠"
-        );
-      } finally {
-        verificationLocks.delete(lockKey);
+      if (!role) {
+        return replyPrivate(interaction, "❌ תפקיד האימות לא נמצא.");
       }
+
+      const member = interaction.member;
+
+      if (member.roles.cache.has(role.id)) {
+        return replyPrivate(interaction, "✅ אתם כבר מאומתים!");
+      }
+
+      if (!role.editable) {
+        return replyPrivate(interaction, "❌ הבוט לא יכול להעניק את התפקיד. העלו את תפקיד הבוט מעל תפקיד האימות.");
+      }
+
+      await member.roles.add(role);
+      db.verified[member.id] = Date.now();
+      saveData();
+
+      await sendLog(interaction.guild, "🛡️ אימות משתמש", `${member.user.tag} השלים אימות.`);
+
+      return replyPrivate(interaction, "✅ האימות הושלם! ברוכים הבאים לקהילה 🟠");
     }
 
-    // ===============================================
-    // TICKET CLOSE
-    // ===============================================
-
-    if (id === "ticket_close") {
-      return closeTicket(interaction);
-    }
-
-    // ===============================================
-    // TICKET CLAIM
-    // ===============================================
+    if (id === "ticket_close") return closeTicket(interaction);
 
     if (id === "ticket_claim") {
       const ticket = db.tickets[interaction.channel.id];
 
       if (!ticket || ticket.closed) {
-        return replyPrivate(
-          interaction,
-          "❌ הטיקט לא פתוח."
-        );
+        return replyPrivate(interaction, "❌ הטיקט לא פתוח.");
       }
 
       if (!isStaff(interaction.member)) {
-        return replyPrivate(
-          interaction,
-          "❌ רק צוות מורשה יכול לקחת טיקט."
-        );
+        return replyPrivate(interaction, "❌ רק צוות מורשה יכול לקחת טיקט.");
       }
 
       if (ticket.claimedBy) {
-        return replyPrivate(
-          interaction,
-          `הטיקט כבר בטיפול של <@${ticket.claimedBy}>.`
-        );
+        return replyPrivate(interaction, `הטיקט כבר בטיפול של <@${ticket.claimedBy}>.`);
       }
 
       ticket.claimedBy = interaction.user.id;
       saveData();
 
-      await interaction.channel.send({
-        embeds: [
-          makeEmbed(
-            "🛡️ הטיקט נלקח לטיפול",
-            `איש הצוות ${interaction.user} מטפל כעת בפנייה.`,
-            interaction.guild
-          )
-        ]
+      // הופך את כפתור לקיחת הטיקט לאפור ומבטל אותו
+      const disabledRows = interaction.message.components.map(row => {
+        const rebuilt = new ActionRowBuilder();
+
+        for (const component of row.components) {
+          if (component.customId === "ticket_claim") {
+            rebuilt.addComponents(
+              ButtonBuilder.from(component)
+                .setStyle(ButtonStyle.Secondary)
+                .setDisabled(true)
+                .setLabel("הטיקט נלקח")
+            );
+          } else {
+            rebuilt.addComponents(ButtonBuilder.from(component));
+          }
+        }
+
+        return rebuilt;
       });
 
-      return replyPrivate(
-        interaction,
-        "✅ הטיקט הועבר לטיפולך."
-      );
+      await interaction.message.edit({ components: disabledRows });
+
+      await interaction.channel.send({
+        embeds: [makeEmbed(
+          "🛡️ הטיקט נלקח לטיפול",
+          `איש הצוות ${interaction.user} מטפל כעת בפנייה.\n🤖 עוזר ה־AI הפסיק להגיב בטיקט זה.`,
+          interaction.guild
+        )]
+      });
+
+      return replyPrivate(interaction, "✅ הטיקט הועבר לטיפולך.");
     }
 
-    // ===============================================
-    // GIVEAWAY JOIN
-    // ===============================================
+    if (id === "ticket_add_staff") {
+      const ticket = db.tickets[interaction.channel.id];
+
+      if (!ticket || ticket.closed) {
+        return replyPrivate(interaction, "❌ הטיקט לא פתוח.");
+      }
+
+      if (!isStaff(interaction.member)) {
+        return replyPrivate(interaction, "❌ רק צוות מורשה יכול להוסיף איש צוות לטיקט.");
+      }
+
+      const modal = new ModalBuilder()
+        .setCustomId("ticket_add_staff_modal")
+        .setTitle("הוספת צוות לטיקט");
+
+      const idInput = new TextInputBuilder()
+        .setCustomId("staff_user_id")
+        .setLabel("מזהה המשתמש (User ID)")
+        .setPlaceholder("הדביקו כאן את ה־ID של איש הצוות")
+        .setStyle(TextInputStyle.Short)
+        .setRequired(true)
+        .setMinLength(17)
+        .setMaxLength(20);
+
+      modal.addComponents(new ActionRowBuilder().addComponents(idInput));
+
+      return interaction.showModal(modal);
+    }
 
     if (id === "giveaway_join") {
       const giveaway = db.giveaways[interaction.message.id];
 
       if (!giveaway || giveaway.ended) {
-        return replyPrivate(
-          interaction,
-          "❌ ההגרלה הסתיימה."
-        );
+        return replyPrivate(interaction, "❌ ההגרלה הסתיימה.");
       }
 
-      if (Date.now() >= giveaway.endsAt) {
-        return replyPrivate(
-          interaction,
-          "❌ ההגרלה הסתיימה."
-        );
-      }
-
-      if (
-        giveaway.participants.includes(interaction.user.id)
-      ) {
-        return replyPrivate(
-          interaction,
-          "כבר נרשמת להגרלה! 🎉"
-        );
+      if (giveaway.participants.includes(interaction.user.id)) {
+        return replyPrivate(interaction, "כבר נרשמת להגרלה! 🎉");
       }
 
       giveaway.participants.push(interaction.user.id);
       saveData();
 
-      return replyPrivate(
-        interaction,
-        "🎉 נרשמת בהצלחה להגרלה!"
-      );
+      return replyPrivate(interaction, "🎉 נרשמת בהצלחה להגרלה!");
     }
-
-    // ===============================================
-    // DROP CLAIM — ANTI-DUPLICATE
-    // ===============================================
 
     if (id === "drop_claim") {
-      const messageId = interaction.message.id;
-      const drop = db.drops[messageId];
+      const drop = db.drops[interaction.message.id];
 
-      if (!drop) {
-        return replyPrivate(
-          interaction,
-          "❌ הדרופ לא נמצא."
-        );
-      }
+      if (!drop) return replyPrivate(interaction, "❌ הדרופ לא נמצא.");
+      if (drop.claimedBy) return replyPrivate(interaction, "❌ מישהו כבר זכה בדרופ הזה.");
 
-      if (drop.claimedBy) {
-        return replyPrivate(
-          interaction,
-          "❌ מישהו כבר זכה בדרופ הזה."
-        );
-      }
+      drop.claimedBy = interaction.user.id;
+      saveData();
 
-      if (dropClaimLocks.has(messageId)) {
-        return replyPrivate(
-          interaction,
-          "⏳ מישהו כבר מממש את הדרופ."
-        );
-      }
+      await interaction.message.edit({
+        embeds: [makeEmbed(
+          "🏆 הדרופ מומש!",
+          `🎁 פרס: ${drop.prize}\n🥳 הזוכה: ${interaction.user}`,
+          interaction.guild
+        )],
+        components: []
+      });
 
-      dropClaimLocks.add(messageId);
+      await sendLog(interaction.guild, "🎁 דרופ מומש", `${interaction.user.tag} זכה בדרופ: ${drop.prize}`);
 
-      try {
-        if (drop.claimedBy) {
-          return replyPrivate(
-            interaction,
-            "❌ מישהו כבר זכה בדרופ הזה."
-          );
-        }
-
-        drop.claimedBy = interaction.user.id;
-        saveData();
-
-        await interaction.message.edit({
-          embeds: [
-            makeEmbed(
-              "🏆 הדרופ מומש!",
-              `🎁 פרס: ${drop.prize}\n🥳 הזוכה: ${interaction.user}`,
-              interaction.guild
-            )
-          ],
-          components: []
-        });
-
-        await sendLog(
-          interaction.guild,
-          "🎁 דרופ מומש",
-          `${interaction.user.tag} זכה בדרופ: ${drop.prize}`
-        );
-
-        return replyPrivate(
-          interaction,
-          "🏆 זכית בדרופ! פנה לצוות לקבלת הפרס."
-        );
-      } finally {
-        dropClaimLocks.delete(messageId);
-      }
+      return replyPrivate(interaction, "🏆 זכית בדרופ! פנה לצוות לקבלת הפרס.");
     }
-
-    // ===============================================
-    // SERVICE RATING
-    // ===============================================
 
     if (id.startsWith("rate_")) {
-      const parts = id.split("_");
-      const channelId = parts[1];
-      const score = Number(parts[2]);
+      const [, channelId, scoreText] = id.split("_");
+      const score = Number(scoreText);
 
-      if (
-        !Number.isInteger(score) ||
-        score < 1 ||
-        score > 5
-      ) {
-        return replyPrivate(
-          interaction,
-          "❌ דירוג לא תקין."
-        );
+      if (!Number.isInteger(score) || score < 1 || score > 5) {
+        return replyPrivate(interaction, "❌ דירוג לא תקין.");
       }
 
-      return rateTicket(
-        interaction,
-        channelId,
-        score
-      );
+      return rateTicket(interaction, channelId, score);
     }
   } catch (error) {
-    console.error("❌ שגיאה באינטראקציה:", error);
+    console.error("שגיאה באינטראקציה:", error);
 
     if (interaction.isRepliable()) {
-      await replyPrivate(
-        interaction,
-        "❌ אירעה שגיאה. בדקו את הגדרות הבוט ונסו שוב."
-      );
+      await replyPrivate(interaction, "❌ אירעה שגיאה. בדקו את הגדרות הבוט ונסו שוב.").catch(() => null);
     }
   }
 });
 
-// =====================================================
-// ERROR HANDLING
-// =====================================================
-
-client.on("error", error => {
-  console.error("❌ שגיאת Discord:", error);
-});
-
-process.on("unhandledRejection", error => {
-  console.error("❌ שגיאה לא מטופלת:", error);
-});
-
-process.on("uncaughtException", error => {
-  console.error("❌ שגיאה קריטית:", error);
-});
-
-// =====================================================
-// LOGIN
-// =====================================================
+client.on("error", error => console.error("שגיאת Discord:", error));
+process.on("unhandledRejection", error => console.error("שגיאה לא מטופלת:", error));
 
 client.login(TOKEN);
