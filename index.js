@@ -4,18 +4,22 @@
 // No AI | Anti-Duplicate | Tickets | Verification
 // Persistent Panels | Role Panel | Giveaways | Drops
 // =====================================================
+
 const http = require("http");
 
 const PORT = process.env.PORT || 3000;
 
 const server = http.createServer((req, res) => {
-  res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+  res.writeHead(200, {
+    "Content-Type": "text/plain; charset=utf-8"
+  });
   res.end("🍟 Falafel Tycoon IL is online!");
 });
 
 server.listen(PORT, "0.0.0.0", () => {
   console.log(`🌐 HTTP Server listening on port ${PORT}`);
 });
+
 const {
   Client,
   GatewayIntentBits,
@@ -99,8 +103,6 @@ function loadData() {
 
 const db = loadData();
 
-// שמירה סינכרונית כדי לצמצם את הסיכוי לאובדן נתונים
-// במקרה שהבוט נעצר מיד לאחר יצירת טיקט או שינוי נתון.
 function saveData() {
   try {
     const tempFile = DATA_FILE + ".tmp";
@@ -174,34 +176,16 @@ const client = new Client({
 // DUPLICATE-PREVENTION LOCKS
 // =====================================================
 
-// הגנה מפני עיבוד כפול של אותה אינטראקציה בתהליך הנוכחי.
 const handledInteractions = new Set();
-
-// מניעת יצירת כמה טיקטים במקביל לאותו משתמש.
 const ticketCreationLocks = new Set();
-
-// מניעת סגירה כפולה של טיקט.
 const ticketClosingLocks = new Set();
-
-// מניעת פרסום או עדכון מקביל של אותו פאנל.
 const panelLocks = new Set();
-
-// מניעת טיפול כפול באימות.
 const verificationLocks = new Set();
-
-// מניעת הכרזה כפולה על תוצאות הגרלה.
 const giveawayEnding = new Set();
-
-// מניעת מימוש כפול של דרופ.
 const dropClaimLocks = new Set();
 
-// מניעת הצפת הודעות.
 const spamMessages = new Map();
-
-// ניטור פעולות חריגות.
 const destructiveActions = new Map();
-
-// טיימרים להגרלות.
 const runningTimers = new Map();
 
 // =====================================================
@@ -241,6 +225,7 @@ async function fetchTextChannel(guild, id) {
 async function sendLog(guild, title, description, files = []) {
   try {
     const config = getConfig(guild.id);
+
     const channel = await fetchTextChannel(
       guild,
       config.logChannel
@@ -319,7 +304,6 @@ async function replyPrivate(interaction, content) {
 
     return await interaction.reply(payload);
   } catch (error) {
-    // Discord: האינטראקציה כבר פגה או כבר קיבלה אישור.
     if (error.code !== 10062 && error.code !== 40060) {
       console.error(
         "❌ שגיאה בתגובה לאינטראקציה:",
@@ -332,9 +316,6 @@ async function replyPrivate(interaction, content) {
 // =====================================================
 // PERSISTENT PANELS
 // =====================================================
-
-// כל פאנל שומר גם את מזהה ההודעה וגם את מזהה הערוץ.
-// הפעלות חוזרות מעדכנות את ההודעה הקיימת במקום ליצור חדשה.
 
 async function publishPanel(interaction, options) {
   const {
@@ -357,7 +338,6 @@ async function publishPanel(interaction, options) {
   panelLocks.add(lockKey);
 
   try {
-    // אישור מוקדם מונע פקיעת אינטראקציה בזמן עדכון ההודעה.
     if (!interaction.deferred && !interaction.replied) {
       await interaction.deferReply({ ephemeral: true });
     }
@@ -365,7 +345,6 @@ async function publishPanel(interaction, options) {
     const previousMessageId = config[messageKey];
     const previousChannelId = config[messageChannelKey];
 
-    // אם הפאנל כבר נמצא בערוץ היעד, מעדכנים אותו.
     if (
       previousMessageId &&
       previousChannelId === targetChannel.id
@@ -384,7 +363,6 @@ async function publishPanel(interaction, options) {
       }
     }
 
-    // אם הפאנל הקודם נמצא בערוץ אחר, מנסים להסיר אותו.
     if (previousMessageId && previousChannelId) {
       const oldChannel = await interaction.guild.channels
         .fetch(previousChannelId)
@@ -401,13 +379,11 @@ async function publishPanel(interaction, options) {
       }
     }
 
-    // יוצרים הודעה חדשה רק אם אין הודעה קיימת שניתן לעדכן.
     const sentMessage = await targetChannel.send(payload);
 
     config[messageKey] = sentMessage.id;
     config[messageChannelKey] = targetChannel.id;
 
-    // שומרים את מזהי ההודעה מיד.
     saveData();
 
     return replyPrivate(
@@ -591,6 +567,22 @@ const commands = [
         .setDescription("תוכן ההודעה")
         .setRequired(true)
         .setMaxLength(4000)
+    ),
+
+  // 🧹 CLEAR COMMAND
+  new SlashCommandBuilder()
+    .setName("clear")
+    .setDescription("ניקוי הודעות בחדר")
+    .setDefaultMemberPermissions(
+      PermissionFlagsBits.ManageMessages
+    )
+    .addIntegerOption(option =>
+      option
+        .setName("amount")
+        .setDescription("מספר ההודעות למחיקה (1–100)")
+        .setRequired(true)
+        .setMinValue(1)
+        .setMaxValue(100)
     ),
 
   new SlashCommandBuilder()
@@ -930,16 +922,10 @@ async function createVerifyPanel(interaction) {
 }
 
 // =====================================================
-// TICKET PANEL
+// TICKET PANEL — WITHOUT STAFF APPLICATION
 // =====================================================
 
 const ticketTypes = [
-  {
-    label: "בחינה לצוות",
-    value: "staff_application",
-    emoji: "🛡️",
-    description: "הגשת מועמדות לצוות"
-  },
   {
     label: "שאלה",
     value: "question",
@@ -986,7 +972,6 @@ async function createTicketPanel(interaction) {
           "",
           "בחרו את סוג הפנייה מהתפריט:",
           "",
-          "🛡️ **בחינה לצוות** — מועמדות להצטרפות.",
           "❓ **שאלה** — עזרה ומידע.",
           "🐛 **דיווח על באג** — תקלה במשחק.",
           "🚨 **דיווח על משתמש** — דיווח לצוות.",
@@ -1111,7 +1096,6 @@ async function giveSelectedRole(interaction) {
   const roleId = interaction.values[0];
   const config = getConfig(interaction.guild.id);
 
-  // מונע בחירה ברול שלא שייך לפאנל הפעיל.
   if (!config.rolePanelRoles.includes(roleId)) {
     return replyPrivate(
       interaction,
@@ -1184,7 +1168,6 @@ async function giveSelectedRole(interaction) {
 // =====================================================
 
 async function createTicket(interaction, type) {
-  // אישור מוקדם מונע את שגיאת Unknown interaction.
   try {
     await interaction.deferReply({ ephemeral: true });
   } catch (error) {
@@ -1236,7 +1219,6 @@ async function createTicketUnlocked(interaction, type) {
     );
   }
 
-  // חיפוש טיקט קיים לאותו משתמש.
   const existingTickets = Object.values(db.tickets).filter(
     ticket =>
       ticket.guildId === guild.id &&
@@ -1256,7 +1238,6 @@ async function createTicketUnlocked(interaction, type) {
       );
     }
 
-    // החדר נמחק ידנית, ולכן מסמנים את הטיקט הישן כסגור.
     existing.closed = true;
     existing.closedAt = Date.now();
     saveData();
@@ -1343,7 +1324,6 @@ async function createTicketUnlocked(interaction, type) {
 
   const channel = await guild.channels.create(channelOptions);
 
-  // שומרים את הטיקט מיד לאחר יצירת החדר.
   db.tickets[channel.id] = {
     guildId: guild.id,
     channelId: channel.id,
@@ -1502,7 +1482,6 @@ async function closeTicket(interaction) {
   try {
     await interaction.deferReply({ ephemeral: true });
 
-    // מסמנים כסגור מיד, לפני איסוף התמלול.
     ticket.closed = true;
     ticket.closedAt = Date.now();
     ticket.closedBy = interaction.user.id;
@@ -1609,7 +1588,6 @@ async function rateTicket(interaction, channelId, score) {
     );
   }
 
-  // רושמים את הדירוג לפני כל פעולת רשת נוספת.
   db.ratings[channelId] = {
     guildId: ticket.guildId,
     userId: interaction.user.id,
@@ -1879,6 +1857,58 @@ async function createDrop(interaction) {
 }
 
 // =====================================================
+// CLEAR COMMAND HANDLER
+// =====================================================
+
+async function clearMessages(interaction) {
+  const amount = interaction.options.getInteger("amount");
+  const channel = interaction.channel;
+
+  if (
+    !channel ||
+    !channel.isTextBased() ||
+    typeof channel.bulkDelete !== "function"
+  ) {
+    return replyPrivate(
+      interaction,
+      "❌ אפשר להשתמש בפקודה רק בחדר טקסט רגיל."
+    );
+  }
+
+  const botMember = interaction.guild.members.me;
+
+  if (
+    !botMember ||
+    !channel.permissionsFor(botMember)?.has(
+      PermissionFlagsBits.ManageMessages
+    )
+  ) {
+    return replyPrivate(
+      interaction,
+      "❌ חסרה לבוט הרשאת Manage Messages בחדר הזה."
+    );
+  }
+
+  await interaction.deferReply({ ephemeral: true });
+
+  try {
+    const deleted = await channel.bulkDelete(amount, true);
+
+    return replyPrivate(
+      interaction,
+      `🧹 נמחקו ${deleted.size} הודעות בהצלחה.`
+    );
+  } catch (error) {
+    console.error("❌ שגיאה בניקוי הודעות:", error);
+
+    return replyPrivate(
+      interaction,
+      "❌ לא הצלחתי למחוק את ההודעות. בדקו את הרשאות הבוט."
+    );
+  }
+}
+
+// =====================================================
 // ANTI-SPAM — NO AI
 // =====================================================
 
@@ -1979,12 +2009,10 @@ client.on("roleDelete", role => {
 // =====================================================
 
 client.on("interactionCreate", async interaction => {
-  // מתעלמים מאותה אינטראקציה אם כבר טופלה בתהליך הזה.
   if (handledInteractions.has(interaction.id)) return;
 
   handledInteractions.add(interaction.id);
 
-  // שומרים את הסט בגודל מוגבל.
   if (handledInteractions.size > 5000) {
     const oldestIds = [
       ...handledInteractions
@@ -2070,6 +2098,11 @@ client.on("interactionCreate", async interaction => {
           interaction,
           "✅ ההודעה המעוצבת נשלחה!"
         );
+      }
+
+      // 🧹 CLEAR COMMAND
+      if (commandName === "clear") {
+        return clearMessages(interaction);
       }
 
       if (commandName === "giveaway") {
@@ -2452,7 +2485,6 @@ client.on("interactionCreate", async interaction => {
           );
         }
 
-        // רישום הזכייה לפני שליחת הודעות.
         drop.claimedBy = interaction.user.id;
         saveData();
 
