@@ -3,6 +3,7 @@
 // Discord.js v14 | Node.js 22
 // No AI | Anti-Duplicate | Tickets | Verification
 // Persistent Panels | Role Panel | Giveaways | Drops
+// Giveaway Reroll | Invite Tracking | User Info
 // =====================================================
 
 const http = require("http");
@@ -87,7 +88,9 @@ function loadData() {
         ratings: loaded.ratings || {},
         giveaways: loaded.giveaways || {},
         drops: loaded.drops || {},
-        verified: loaded.verified || {}
+        verified: loaded.verified || {},
+        invites: loaded.invites || {},
+        inviteJoins: loaded.inviteJoins || {}
       };
     }
   } catch (error) {
@@ -100,7 +103,9 @@ function loadData() {
     ratings: {},
     giveaways: {},
     drops: {},
-    verified: {}
+    verified: {},
+    invites: {},
+    inviteJoins: {}
   };
 }
 
@@ -166,13 +171,132 @@ const client = new Client({
     GatewayIntentBits.GuildMembers,
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.MessageContent,
-    GatewayIntentBits.GuildModeration
+    GatewayIntentBits.GuildModeration,
+    GatewayIntentBits.GuildInvites
   ],
   partials: [
     Partials.Channel,
     Partials.Message,
     Partials.GuildMember
   ]
+});
+
+// =====================================================
+// INVITE TRACKING
+// =====================================================
+
+const inviteCache = new Map();
+
+async function cacheGuildInvites(guild) {
+  try {
+    const invites = await guild.invites.fetch();
+
+    const inviteUses = new Map();
+
+    for (const invite of invites.values()) {
+      inviteUses.set(invite.code, invite.uses || 0);
+    }
+
+    inviteCache.set(guild.id, inviteUses);
+
+    return true;
+  } catch (error) {
+    console.error(
+      `❌ לא ניתן לטעון הזמנות בשרת ${guild.name}:`,
+      error.message
+    );
+
+    return false;
+  }
+}
+
+async function trackMemberInvite(member) {
+  const guild = member.guild;
+
+  try {
+    const previousInvites =
+      inviteCache.get(guild.id) || new Map();
+
+    const currentInvites = await guild.invites.fetch();
+
+    let usedInvite = null;
+
+    for (const invite of currentInvites.values()) {
+      const oldUses = previousInvites.get(invite.code) || 0;
+      const newUses = invite.uses || 0;
+
+      if (newUses > oldUses) {
+        usedInvite = invite;
+        break;
+      }
+    }
+
+    const updatedCache = new Map();
+
+    for (const invite of currentInvites.values()) {
+      updatedCache.set(
+        invite.code,
+        invite.uses || 0
+      );
+    }
+
+    inviteCache.set(guild.id, updatedCache);
+
+    if (!usedInvite || !usedInvite.inviter) {
+      return;
+    }
+
+    const inviterId = usedInvite.inviter.id;
+
+    if (!db.invites[guild.id]) {
+      db.invites[guild.id] = {};
+    }
+
+    if (!db.invites[guild.id][inviterId]) {
+      db.invites[guild.id][inviterId] = 0;
+    }
+
+    db.invites[guild.id][inviterId]++;
+
+    if (!db.inviteJoins[guild.id]) {
+      db.inviteJoins[guild.id] = {};
+    }
+
+    db.inviteJoins[guild.id][member.id] = {
+      inviterId,
+      inviteCode: usedInvite.code,
+      joinedAt: Date.now()
+    };
+
+    saveData();
+
+    await sendLog(
+      guild,
+      "🔗 משתמש הצטרף דרך הזמנה",
+      [
+        `👤 משתמש חדש: ${member}`,
+        `🧑‍💼 מזמין: <@${inviterId}>`,
+        `📨 קוד הזמנה: \`${usedInvite.code}\``,
+        `📊 סך ההזמנות של המזמין: **${db.invites[guild.id][inviterId]}**`
+      ].join("\n")
+    );
+  } catch (error) {
+    console.error(
+      "❌ שגיאה במעקב הזמנות:",
+      error.message
+    );
+
+    // מרעננים את המטמון כדי לצמצם טעויות בהצטרפות הבאה.
+    await cacheGuildInvites(guild);
+  }
+}
+
+client.on("inviteCreate", async invite => {
+  await cacheGuildInvites(invite.guild);
+});
+
+client.on("inviteDelete", async invite => {
+  await cacheGuildInvites(invite.guild);
 });
 
 // =====================================================
@@ -186,6 +310,7 @@ const ticketClaimLocks = new Set();
 const panelLocks = new Set();
 const verificationLocks = new Set();
 const giveawayEnding = new Set();
+const giveawayRerollLocks = new Set();
 const dropClaimLocks = new Set();
 
 const spamMessages = new Map();
@@ -573,7 +698,6 @@ const commands = [
         .setMaxLength(4000)
     ),
 
-  // 🧹 CLEAR COMMAND
   new SlashCommandBuilder()
     .setName("clear")
     .setDescription("ניקוי הודעות בחדר")
@@ -617,6 +741,34 @@ const commands = [
         .setRequired(true)
         .setMinValue(1)
         .setMaxValue(20)
+    ),
+
+  // בחירת זוכה חדש להגרלה שהסתיימה
+  new SlashCommandBuilder()
+    .setName("giveaway-reroll")
+    .setDescription("בחירת זוכה חדש להגרלה שהסתיימה")
+    .setDefaultMemberPermissions(
+      PermissionFlagsBits.ManageGuild
+    )
+    .addStringOption(option =>
+      option
+        .setName("message_id")
+        .setDescription("מזהה הודעת ההגרלה המקורית")
+        .setRequired(true)
+    ),
+
+  // בדיקת משתמש, הזמנות ותאריך הצטרפות
+  new SlashCommandBuilder()
+    .setName("user-info")
+    .setDescription("בדיקת מידע על משתמש וההזמנות שלו")
+    .setDefaultMemberPermissions(
+      PermissionFlagsBits.ManageGuild
+    )
+    .addUserOption(option =>
+      option
+        .setName("user")
+        .setDescription("המשתמש שרוצים לבדוק")
+        .setRequired(true)
     ),
 
   new SlashCommandBuilder()
@@ -674,6 +826,13 @@ client.once("ready", async () => {
     console.error("❌ שגיאה ברישום פקודות:", error);
   }
 
+  // טעינת הזמנות קיימות למעקב
+  for (const guild of client.guilds.cache.values()) {
+    await cacheGuildInvites(guild);
+  }
+
+  console.log("🔗 מערכת מעקב ההזמנות הופעלה.");
+
   for (const messageId of Object.keys(db.giveaways)) {
     scheduleGiveaway(messageId);
   }
@@ -686,6 +845,9 @@ client.once("ready", async () => {
 // =====================================================
 
 client.on("guildMemberAdd", async member => {
+  // מעקב אחרי ההזמנה שבאמצעותה המשתמש נכנס
+  await trackMemberInvite(member);
+
   const config = getConfig(member.guild.id);
 
   const channel = await fetchTextChannel(
@@ -1699,6 +1861,7 @@ async function createGiveaway(interaction) {
     endsAt,
     winnerCount,
     participants: [],
+    winnerIds: [],
     ended: false
   };
 
@@ -1793,6 +1956,10 @@ async function endGiveaway(messageId) {
       )
     );
 
+    // שמירת הזוכים כדי שלא ייבחרו שוב ברירול
+    giveaway.winnerIds = winners;
+    saveData();
+
     const result = winners.length
       ? winners.map(id => `<@${id}>`).join(", ")
       : "לא היו משתתפים בהגרלה.";
@@ -1830,6 +1997,206 @@ async function endGiveaway(messageId) {
   } finally {
     giveawayEnding.delete(messageId);
   }
+}
+
+// =====================================================
+// GIVEAWAY REROLL
+// =====================================================
+
+async function rerollGiveaway(interaction) {
+  const messageId = interaction.options.getString("message_id").trim();
+  const lockKey = messageId;
+
+  if (giveawayRerollLocks.has(lockKey)) {
+    return replyPrivate(
+      interaction,
+      "⏳ מתבצעת כרגע בחירת זוכה חדשה להגרלה הזאת."
+    );
+  }
+
+  giveawayRerollLocks.add(lockKey);
+
+  try {
+    await interaction.deferReply({ ephemeral: true });
+
+    const giveaway = db.giveaways[messageId];
+
+    if (!giveaway) {
+      return replyPrivate(
+        interaction,
+        "❌ לא מצאתי הגרלה עם מזהה ההודעה הזה."
+      );
+    }
+
+    if (giveaway.guildId !== interaction.guild.id) {
+      return replyPrivate(
+        interaction,
+        "❌ ההגרלה הזאת לא שייכת לשרת הנוכחי."
+      );
+    }
+
+    if (!giveaway.ended) {
+      return replyPrivate(
+        interaction,
+        "❌ אי אפשר לבצע רירול לפני שההגרלה הסתיימה."
+      );
+    }
+
+    const channel = await interaction.guild.channels
+      .fetch(giveaway.channelId)
+      .catch(() => null);
+
+    if (!channel?.isTextBased()) {
+      return replyPrivate(
+        interaction,
+        "❌ לא הצלחתי למצוא את החדר שבו פורסמה ההגרלה."
+      );
+    }
+
+    const previousWinners = Array.isArray(giveaway.winnerIds)
+      ? giveaway.winnerIds
+      : [];
+
+    const participants = Array.isArray(giveaway.participants)
+      ? giveaway.participants
+      : [];
+
+    const eligibleParticipants = participants.filter(
+      id => !previousWinners.includes(id)
+    );
+
+    if (!eligibleParticipants.length) {
+      return replyPrivate(
+        interaction,
+        "❌ אין משתתפים נוספים שאפשר לבחור מהם. כל המשתתפים כבר זכו או שאין משתתפים."
+      );
+    }
+
+    const newWinner =
+      eligibleParticipants[
+        Math.floor(Math.random() * eligibleParticipants.length)
+      ];
+
+    if (!Array.isArray(giveaway.winnerIds)) {
+      giveaway.winnerIds = [];
+    }
+
+    giveaway.winnerIds.push(newWinner);
+    saveData();
+
+    await channel.send({
+      embeds: [
+        makeEmbed(
+          "🔄 בחירת זוכה חדשה!",
+          [
+            `🎁 **הפרס:** ${giveaway.prize}`,
+            `🏆 **הזוכה החדש:** <@${newWinner}>`,
+            `👮 **נבחר על ידי:** ${interaction.user}`,
+            "",
+            "מזל טוב לזוכה החדש! 🍟"
+          ].join("\n"),
+          interaction.guild
+        )
+      ]
+    });
+
+    return replyPrivate(
+      interaction,
+      `✅ נבחר זוכה חדש בהצלחה: <@${newWinner}>`
+    );
+  } catch (error) {
+    console.error("❌ שגיאה ברירול הגרלה:", error);
+
+    return replyPrivate(
+      interaction,
+      "❌ אירעה שגיאה בזמן בחירת הזוכה החדש."
+    );
+  } finally {
+    giveawayRerollLocks.delete(lockKey);
+  }
+}
+
+// =====================================================
+// USER INFO — INVITES + JOIN DATE
+// =====================================================
+
+async function showUserInfo(interaction) {
+  await interaction.deferReply({ ephemeral: true });
+
+  const user = interaction.options.getUser("user");
+
+  const member = await interaction.guild.members
+    .fetch(user.id)
+    .catch(() => null);
+
+  if (!member) {
+    return replyPrivate(
+      interaction,
+      "❌ המשתמש לא נמצא בשרת."
+    );
+  }
+
+  const guildId = interaction.guild.id;
+
+  const inviteCount =
+    db.invites[guildId]?.[user.id] || 0;
+
+  const joinInfo =
+    db.inviteJoins[guildId]?.[user.id] || null;
+
+  const joinedTimestamp = member.joinedTimestamp;
+
+  const joinedText = joinedTimestamp
+    ? [
+        `<t:${Math.floor(joinedTimestamp / 1000)}:F>`,
+        `(<t:${Math.floor(joinedTimestamp / 1000)}:R>)`
+      ].join(" ")
+    : "לא זמין";
+
+  const createdTimestamp = user.createdTimestamp;
+
+  const createdText = createdTimestamp
+    ? `<t:${Math.floor(createdTimestamp / 1000)}:F>`
+    : "לא זמין";
+
+  const inviterText = joinInfo?.inviterId
+    ? `<@${joinInfo.inviterId}>`
+    : "לא ידוע / הצטרף לפני הפעלת המעקב";
+
+  const joinInviteText = joinInfo?.inviteCode
+    ? `\`${joinInfo.inviteCode}\``
+    : "לא זמין";
+
+  const embed = makeEmbed(
+    "👤 מידע על משתמש",
+    [
+      `**משתמש:** ${user}`,
+      `**שם משתמש:** ${user.tag}`,
+      `**מזהה:** \`${user.id}\``,
+      "",
+      "📅 **תאריך הצטרפות לשרת**",
+      joinedText,
+      "",
+      "🎂 **תאריך יצירת החשבון**",
+      createdText,
+      "",
+      "🔗 **מערכת הזמנות**",
+      `👥 אנשים שהזמין: **${inviteCount}**`,
+      `🧑‍💼 המשתמש שהזמין אותו: ${inviterText}`,
+      `📨 קוד ההזמנה שבו נכנס: ${joinInviteText}`
+    ].join("\n"),
+    interaction.guild
+  );
+
+  if (user.displayAvatarURL) {
+    embed.setThumbnail(
+      user.displayAvatarURL({ size: 256 })
+    );
+  }
+
+  return interaction.editReply({
+    embeds: [embed]
+  });
 }
 
 // =====================================================
@@ -2116,13 +2483,20 @@ client.on("interactionCreate", async interaction => {
         );
       }
 
-      // 🧹 CLEAR COMMAND
       if (commandName === "clear") {
         return clearMessages(interaction);
       }
 
       if (commandName === "giveaway") {
         return createGiveaway(interaction);
+      }
+
+      if (commandName === "giveaway-reroll") {
+        return rerollGiveaway(interaction);
+      }
+
+      if (commandName === "user-info") {
+        return showUserInfo(interaction);
       }
 
       if (commandName === "drop") {
@@ -2578,8 +2952,6 @@ client.on("interactionCreate", async interaction => {
         ticket.claimedBy = interaction.user.id;
         saveData();
 
-        // כפתור לקיחת הטיקט הופך לאפור ומושבת.
-        // שאר הכפתורים נשארים פעילים.
         const updatedClaimButtons = new ActionRowBuilder()
           .addComponents(
             new ButtonBuilder()
