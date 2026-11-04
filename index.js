@@ -286,7 +286,6 @@ async function trackMemberInvite(member) {
       error.message
     );
 
-    // מרעננים את המטמון כדי לצמצם טעויות בהצטרפות הבאה.
     await cacheGuildInvites(guild);
   }
 }
@@ -312,6 +311,9 @@ const verificationLocks = new Set();
 const giveawayEnding = new Set();
 const giveawayRerollLocks = new Set();
 const dropClaimLocks = new Set();
+
+// תור לעדכוני מספר המשתתפים בכל הגרלה
+const giveawayUpdateQueues = new Map();
 
 const spamMessages = new Map();
 const destructiveActions = new Map();
@@ -743,7 +745,6 @@ const commands = [
         .setMaxValue(20)
     ),
 
-  // בחירת זוכה חדש להגרלה שהסתיימה
   new SlashCommandBuilder()
     .setName("giveaway-reroll")
     .setDescription("בחירת זוכה חדש להגרלה שהסתיימה")
@@ -757,7 +758,6 @@ const commands = [
         .setRequired(true)
     ),
 
-  // בדיקת משתמש, הזמנות ותאריך הצטרפות
   new SlashCommandBuilder()
     .setName("user-info")
     .setDescription("בדיקת מידע על משתמש וההזמנות שלו")
@@ -826,7 +826,6 @@ client.once("ready", async () => {
     console.error("❌ שגיאה ברישום פקודות:", error);
   }
 
-  // טעינת הזמנות קיימות למעקב
   for (const guild of client.guilds.cache.values()) {
     await cacheGuildInvites(guild);
   }
@@ -845,7 +844,6 @@ client.once("ready", async () => {
 // =====================================================
 
 client.on("guildMemberAdd", async member => {
-  // מעקב אחרי ההזמנה שבאמצעותה המשתמש נכנס
   await trackMemberInvite(member);
 
   const config = getConfig(member.guild.id);
@@ -1956,7 +1954,6 @@ async function endGiveaway(messageId) {
       )
     );
 
-    // שמירת הזוכים כדי שלא ייבחרו שוב ברירול
     giveaway.winnerIds = winners;
     saveData();
 
@@ -3004,41 +3001,99 @@ client.on("interactionCreate", async interaction => {
     }
 
     // ===============================================
-    // GIVEAWAY JOIN
+    // GIVEAWAY JOIN — LIVE PARTICIPANT COUNTER
     // ===============================================
 
     if (id === "giveaway_join") {
-      const giveaway = db.giveaways[interaction.message.id];
+      const messageId = interaction.message.id;
+      const giveaway = db.giveaways[messageId];
 
-      if (!giveaway || giveaway.ended) {
+      if (!giveaway) {
+        return replyPrivate(
+          interaction,
+          "❌ ההגרלה לא נמצאה."
+        );
+      }
+
+      if (giveaway.ended || Date.now() >= giveaway.endsAt) {
         return replyPrivate(
           interaction,
           "❌ ההגרלה הסתיימה."
         );
       }
 
-      if (Date.now() >= giveaway.endsAt) {
+      if (!Array.isArray(giveaway.participants)) {
+        giveaway.participants = [];
+      }
+
+      if (giveaway.participants.includes(interaction.user.id)) {
         return replyPrivate(
           interaction,
-          "❌ ההגרלה הסתיימה."
+          "⚠️ כבר נרשמת להגרלה הזאת!"
         );
       }
 
-      if (
-        giveaway.participants.includes(interaction.user.id)
-      ) {
-        return replyPrivate(
-          interaction,
-          "כבר נרשמת להגרלה! 🎉"
-        );
-      }
-
+      // הוספת המשתתף ושמירת הנתונים
       giveaway.participants.push(interaction.user.id);
       saveData();
 
+      // עדכון הודעת ההגרלה בתור כדי למנוע עדכונים מתנגשים
+      const previousUpdate =
+        giveawayUpdateQueues.get(messageId) || Promise.resolve();
+
+      const currentUpdate = previousUpdate
+        .catch(() => null)
+        .then(async () => {
+          const currentGiveaway = db.giveaways[messageId];
+
+          if (!currentGiveaway) return;
+
+          const giveawayMessage = await interaction.channel.messages
+            .fetch(messageId)
+            .catch(() => null);
+
+          if (!giveawayMessage || !giveawayMessage.embeds[0]) {
+            return;
+          }
+
+          const embed = EmbedBuilder.from(
+            giveawayMessage.embeds[0]
+          );
+
+          const description = embed.data.description || "";
+
+          const newDescription = /👥\s*משתתפים:\s*\d+/.test(description)
+            ? description.replace(
+                /👥\s*משתתפים:\s*\d+/,
+                `👥 משתתפים: ${currentGiveaway.participants.length}`
+              )
+            : `${description}\n👥 משתתפים: ${currentGiveaway.participants.length}`;
+
+          embed.setDescription(newDescription);
+
+          await giveawayMessage.edit({
+            embeds: [embed]
+          });
+        });
+
+      giveawayUpdateQueues.set(messageId, currentUpdate);
+
+      try {
+        await currentUpdate;
+      } catch (error) {
+        console.error(
+          "❌ שגיאה בעדכון מספר משתתפי ההגרלה:",
+          error.message
+        );
+      } finally {
+        if (giveawayUpdateQueues.get(messageId) === currentUpdate) {
+          giveawayUpdateQueues.delete(messageId);
+        }
+      }
+
       return replyPrivate(
         interaction,
-        "🎉 נרשמת בהצלחה להגרלה!"
+        `🎉 נרשמת בהצלחה להגרלה!\n👥 מספר המשתתפים כרגע: **${giveaway.participants.length}**`
       );
     }
 
