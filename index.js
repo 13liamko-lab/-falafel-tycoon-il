@@ -4,6 +4,7 @@
 // No AI | Anti-Duplicate | Tickets | Verification
 // Persistent Panels | Role Panel | Giveaways | Drops
 // Giveaway Reroll | Invite Tracking | User Info
+// Temporary Voice Rooms
 // =====================================================
 
 const http = require("http");
@@ -90,7 +91,8 @@ function loadData() {
         drops: loaded.drops || {},
         verified: loaded.verified || {},
         invites: loaded.invites || {},
-        inviteJoins: loaded.inviteJoins || {}
+        inviteJoins: loaded.inviteJoins || {},
+        voiceRooms: loaded.voiceRooms || {}
       };
     }
   } catch (error) {
@@ -105,7 +107,8 @@ function loadData() {
     drops: {},
     verified: {},
     invites: {},
-    inviteJoins: {}
+    inviteJoins: {},
+    voiceRooms: {}
   };
 }
 
@@ -150,7 +153,10 @@ function getConfig(guildId) {
     rolePanelChannel: "",
     rolePanelMessageId: "",
     rolePanelMessageChannelId: "",
-    rolePanelRoles: []
+    rolePanelRoles: [],
+    voiceLobbyChannel: "",
+    voicePanelMessageId: "",
+    voicePanelMessageChannelId: ""
   };
 
   db.config[guildId] = {
@@ -172,7 +178,8 @@ const client = new Client({
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.MessageContent,
     GatewayIntentBits.GuildModeration,
-    GatewayIntentBits.GuildInvites
+    GatewayIntentBits.GuildInvites,
+    GatewayIntentBits.GuildVoiceStates
   ],
   partials: [
     Partials.Channel,
@@ -312,7 +319,9 @@ const giveawayEnding = new Set();
 const giveawayRerollLocks = new Set();
 const dropClaimLocks = new Set();
 
-// תור לעדכוני מספר המשתתפים בכל הגרלה
+const voiceRoomCreationLocks = new Set();
+const voiceRoomControlLocks = new Set();
+
 const giveawayUpdateQueues = new Map();
 
 const spamMessages = new Map();
@@ -534,6 +543,444 @@ async function publishPanel(interaction, options) {
 }
 
 // =====================================================
+// TEMPORARY VOICE ROOMS
+// =====================================================
+
+async function setupVoiceRooms(interaction) {
+  const channel = interaction.options.getChannel("channel");
+
+  if (!channel || channel.type !== ChannelType.GuildVoice) {
+    return replyPrivate(
+      interaction,
+      "❌ יש לבחור חדר קולי רגיל."
+    );
+  }
+
+  const botMember = interaction.guild.members.me;
+
+  if (
+    !botMember ||
+    !botMember.permissions.has(PermissionFlagsBits.ManageChannels) ||
+    !botMember.permissions.has(PermissionFlagsBits.MoveMembers)
+  ) {
+    return replyPrivate(
+      interaction,
+      "❌ הבוט צריך הרשאות Manage Channels ו־Move Members."
+    );
+  }
+
+  const config = getConfig(interaction.guild.id);
+
+  config.voiceLobbyChannel = channel.id;
+  saveData();
+
+  return replyPrivate(
+    interaction,
+    `✅ חדר הכניסה לחדרים זמניים הוגדר בהצלחה: ${channel}`
+  );
+}
+
+async function createVoiceRoomsPanel(interaction) {
+  const payload = {
+    embeds: [
+      makeEmbed(
+        "🎙️ ניהול החדר הקולי שלך",
+        [
+          "ברוכים הבאים למערכת החדרים הזמניים של פלאפל טייקון!",
+          "",
+          "כדי להשתמש בפאנל:",
+          "1. היכנסו לחדר הקולי האישי שלכם.",
+          "2. לחצו על הכפתור המתאים.",
+          "",
+          "🟢 **פתיחת החדר** — מאפשרת לאחרים להיכנס.",
+          "🔴 **סגירת החדר** — מונעת מאחרים להצטרף.",
+          "",
+          "🔒 רק בעל החדר שנמצא בתוך החדר שלו יכול לשנות את ההגדרות.",
+          "🧆 החדר נמחק אוטומטית כאשר כולם יוצאים ממנו."
+        ].join("\n"),
+        interaction.guild
+      )
+    ],
+    components: [
+      new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId("voice_room_open")
+          .setLabel("פתיחת החדר")
+          .setEmoji("🟢")
+          .setStyle(ButtonStyle.Success),
+
+        new ButtonBuilder()
+          .setCustomId("voice_room_close")
+          .setLabel("סגירת החדר")
+          .setEmoji("🔴")
+          .setStyle(ButtonStyle.Danger)
+      )
+    ]
+  };
+
+  return publishPanel(interaction, {
+    targetChannel: interaction.channel,
+    messageKey: "voicePanelMessageId",
+    messageChannelKey: "voicePanelMessageChannelId",
+    payload
+  });
+}
+
+async function controlVoiceRoom(interaction, open) {
+  const member = interaction.member;
+  const voiceChannel = member?.voice?.channel;
+
+  if (!voiceChannel) {
+    return replyPrivate(
+      interaction,
+      "❌ צריך להיות בתוך החדר הקולי האישי שלך כדי להשתמש בפאנל."
+    );
+  }
+
+  const room = db.voiceRooms[voiceChannel.id];
+
+  if (!room || room.guildId !== interaction.guild.id) {
+    return replyPrivate(
+      interaction,
+      "❌ החדר שבו אתם נמצאים אינו חדר זמני של המערכת."
+    );
+  }
+
+  if (room.ownerId !== interaction.user.id) {
+    return replyPrivate(
+      interaction,
+      "❌ רק בעל החדר יכול לשנות את ההגדרות שלו."
+    );
+  }
+
+  const lockKey = voiceChannel.id;
+
+  if (voiceRoomControlLocks.has(lockKey)) {
+    return replyPrivate(
+      interaction,
+      "⏳ החדר כבר מתעדכן. נסו שוב בעוד רגע."
+    );
+  }
+
+  voiceRoomControlLocks.add(lockKey);
+
+  try {
+    const botMember = interaction.guild.members.me;
+
+    if (
+      !botMember ||
+      !botMember.permissions.has(PermissionFlagsBits.ManageChannels)
+    ) {
+      return replyPrivate(
+        interaction,
+        "❌ חסרה לבוט הרשאת Manage Channels."
+      );
+    }
+
+    const everyoneRole = interaction.guild.roles.everyone;
+
+    await voiceChannel.permissionOverwrites.edit(
+      everyoneRole.id,
+      {
+        ViewChannel: true,
+        Connect: open
+      },
+      {
+        reason: `Temporary voice room ${open ? "opened" : "closed"} by owner`
+      }
+    );
+
+    // בעל החדר תמיד יוכל להיכנס גם כשהחדר סגור.
+    await voiceChannel.permissionOverwrites.edit(
+      room.ownerId,
+      {
+        ViewChannel: true,
+        Connect: true,
+        Speak: true,
+        Stream: true,
+        UseVAD: true
+      },
+      {
+        reason: "Keep temporary voice room owner access"
+      }
+    );
+
+    const newName =
+      `${room.baseName} - 🧆 ${open ? "🟢" : "🔴"}`.slice(0, 100);
+
+    await voiceChannel.setName(newName);
+
+    room.open = open;
+    room.updatedAt = Date.now();
+
+    saveData();
+
+    return replyPrivate(
+      interaction,
+      open
+        ? "🟢 החדר נפתח! משתמשים אחרים יכולים להצטרף."
+        : "🔴 החדר נסגר! משתמשים אחרים לא יכולים להצטרף."
+    );
+  } catch (error) {
+    console.error("❌ שגיאה בשינוי הגדרות חדר קולי:", error);
+
+    return replyPrivate(
+      interaction,
+      "❌ לא הצלחתי לשנות את הגדרות החדר. בדקו את הרשאות הבוט."
+    );
+  } finally {
+    voiceRoomControlLocks.delete(lockKey);
+  }
+}
+
+async function deleteTemporaryVoiceRoom(channel) {
+  if (!channel || !db.voiceRooms[channel.id]) return;
+
+  try {
+    const freshChannel = await channel.guild.channels
+      .fetch(channel.id)
+      .catch(() => null);
+
+    if (!freshChannel || freshChannel.type !== ChannelType.GuildVoice) {
+      delete db.voiceRooms[channel.id];
+      saveData();
+      return;
+    }
+
+    if (freshChannel.members.size > 0) {
+      return;
+    }
+
+    delete db.voiceRooms[channel.id];
+    saveData();
+
+    await freshChannel.delete(
+      "Temporary voice room is empty"
+    ).catch(error => {
+      console.error(
+        "❌ לא ניתן למחוק חדר קולי זמני:",
+        error.message
+      );
+    });
+
+    console.log(
+      `🗑️ חדר קולי זמני נמחק: ${freshChannel.name}`
+    );
+  } catch (error) {
+    console.error(
+      "❌ שגיאה בבדיקת חדר קולי זמני:",
+      error.message
+    );
+  }
+}
+
+async function createTemporaryVoiceRoom(member) {
+  const guild = member.guild;
+  const config = getConfig(guild.id);
+
+  const lobbyId = config.voiceLobbyChannel;
+
+  if (!lobbyId || member.voice.channelId !== lobbyId) {
+    return;
+  }
+
+  const lockKey = `${guild.id}:${member.id}`;
+
+  if (voiceRoomCreationLocks.has(lockKey)) {
+    return;
+  }
+
+  voiceRoomCreationLocks.add(lockKey);
+
+  let createdChannel = null;
+
+  try {
+    // בדיקה שהמשתמש עדיין נמצא בחדר הכניסה.
+    if (member.voice.channelId !== lobbyId) {
+      return;
+    }
+
+    // אם כבר קיים חדר של המשתמש, מעבירים אותו אליו במקום ליצור כפילות.
+    const existingRoom = Object.entries(db.voiceRooms).find(
+      ([channelId, room]) =>
+        room.guildId === guild.id &&
+        room.ownerId === member.id
+    );
+
+    if (existingRoom) {
+      const existingChannel = await guild.channels
+        .fetch(existingRoom[0])
+        .catch(() => null);
+
+      if (
+        existingChannel &&
+        existingChannel.type === ChannelType.GuildVoice
+      ) {
+        await member.voice.setChannel(existingChannel).catch(() => null);
+        return;
+      }
+
+      delete db.voiceRooms[existingRoom[0]];
+      saveData();
+    }
+
+    const botMember = guild.members.me;
+
+    if (
+      !botMember ||
+      !botMember.permissions.has(PermissionFlagsBits.ManageChannels) ||
+      !botMember.permissions.has(PermissionFlagsBits.MoveMembers)
+    ) {
+      console.error(
+        "❌ חסרות לבוט הרשאות Manage Channels או Move Members."
+      );
+      return;
+    }
+
+    const lobby = await guild.channels
+      .fetch(lobbyId)
+      .catch(() => null);
+
+    if (!lobby || lobby.type !== ChannelType.GuildVoice) {
+      console.error("❌ חדר הכניסה הקולי שהוגדר אינו תקין.");
+      return;
+    }
+
+    const baseName = member.user.username
+      .replace(/[^\p{L}\p{N}_ -]/gu, "")
+      .trim()
+      .slice(0, 65) || "Member";
+
+    const permissions = [
+      {
+        id: guild.roles.everyone.id,
+        allow: [
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.Connect
+        ]
+      },
+      {
+        id: member.id,
+        allow: [
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.Connect,
+          PermissionFlagsBits.Speak,
+          PermissionFlagsBits.Stream,
+          PermissionFlagsBits.UseVAD
+        ]
+      },
+      {
+        id: client.user.id,
+        allow: [
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.Connect,
+          PermissionFlagsBits.ManageChannels,
+          PermissionFlagsBits.MoveMembers
+        ]
+      }
+    ];
+
+    const channelOptions = {
+      name: `${baseName} - 🧆 🟢`.slice(0, 100),
+      type: ChannelType.GuildVoice,
+      permissionOverwrites: permissions
+    };
+
+    if (lobby.parentId) {
+      channelOptions.parent = lobby.parentId;
+    }
+
+    createdChannel = await guild.channels.create(channelOptions);
+
+    db.voiceRooms[createdChannel.id] = {
+      guildId: guild.id,
+      channelId: createdChannel.id,
+      ownerId: member.id,
+      baseName,
+      open: true,
+      createdAt: Date.now()
+    };
+
+    saveData();
+
+    // בודקים שוב שהמשתמש עדיין נמצא בחדר הכניסה לפני ההעברה.
+    const freshMember = await guild.members
+      .fetch(member.id)
+      .catch(() => null);
+
+    if (!freshMember || freshMember.voice.channelId !== lobbyId) {
+      delete db.voiceRooms[createdChannel.id];
+      saveData();
+
+      await createdChannel.delete(
+        "Member left the lobby before being moved"
+      ).catch(() => null);
+
+      return;
+    }
+
+    await freshMember.voice.setChannel(
+      createdChannel,
+      "Temporary voice room created"
+    );
+
+    console.log(
+      `🎙️ נוצר חדר קולי זמני עבור ${member.user.tag}`
+    );
+
+    await sendLog(
+      guild,
+      "🎙️ חדר קולי זמני נוצר",
+      `👤 בעל החדר: ${member}\n🔊 חדר: ${createdChannel}`
+    );
+  } catch (error) {
+    console.error("❌ שגיאה ביצירת חדר קולי:", error);
+
+    if (createdChannel) {
+      delete db.voiceRooms[createdChannel.id];
+      saveData();
+
+      await createdChannel.delete(
+        "Failed to finish temporary voice room creation"
+      ).catch(() => null);
+    }
+  } finally {
+    voiceRoomCreationLocks.delete(lockKey);
+  }
+}
+
+// זיהוי כניסה ויציאה מחדרים קוליים.
+client.on("voiceStateUpdate", async (oldState, newState) => {
+  try {
+    // אם המשתמש יצא מחדר זמני, בודקים אם החדר התרוקן.
+    if (
+      oldState.channelId &&
+      oldState.channelId !== newState.channelId &&
+      db.voiceRooms[oldState.channelId]
+    ) {
+      await deleteTemporaryVoiceRoom(oldState.channel);
+    }
+
+    // יצירת חדר כאשר משתמש נכנס לחדר הכניסה שהוגדר.
+    if (
+      newState.channelId &&
+      newState.channelId !== oldState.channelId
+    ) {
+      const config = getConfig(newState.guild.id);
+
+      if (newState.channelId === config.voiceLobbyChannel) {
+        await createTemporaryVoiceRoom(newState.member);
+      }
+    }
+  } catch (error) {
+    console.error(
+      "❌ שגיאה באירוע חדרים קוליים:",
+      error.message
+    );
+  }
+});
+
+// =====================================================
 // SETUP OPTIONS
 // =====================================================
 
@@ -598,6 +1045,27 @@ const commands = [
   new SlashCommandBuilder()
     .setName("setup")
     .setDescription("פתיחת תפריט הגדרות הבוט")
+    .setDefaultMemberPermissions(
+      PermissionFlagsBits.Administrator
+    ),
+
+  new SlashCommandBuilder()
+    .setName("setup-voice-rooms")
+    .setDescription("הגדרת חדר הכניסה לחדרים זמניים")
+    .setDefaultMemberPermissions(
+      PermissionFlagsBits.Administrator
+    )
+    .addChannelOption(option =>
+      option
+        .setName("channel")
+        .setDescription("בחרו את חדר הכניסה הקולי")
+        .setRequired(true)
+        .addChannelTypes(ChannelType.GuildVoice)
+    ),
+
+  new SlashCommandBuilder()
+    .setName("panel-voice-rooms")
+    .setDescription("פרסום או עדכון פאנל החדרים הקוליים")
     .setDefaultMemberPermissions(
       PermissionFlagsBits.Administrator
     ),
@@ -831,6 +1299,37 @@ client.once("ready", async () => {
   }
 
   console.log("🔗 מערכת מעקב ההזמנות הופעלה.");
+
+  // ניקוי רשומות של חדרים זמניים שכבר לא קיימים.
+  for (const [channelId, room] of Object.entries(db.voiceRooms)) {
+    const guild = client.guilds.cache.get(room.guildId);
+
+    if (!guild) {
+      delete db.voiceRooms[channelId];
+      continue;
+    }
+
+    const channel = await guild.channels
+      .fetch(channelId)
+      .catch(() => null);
+
+    if (!channel || channel.type !== ChannelType.GuildVoice) {
+      delete db.voiceRooms[channelId];
+      continue;
+    }
+
+    if (channel.members.size === 0) {
+      await channel.delete(
+        "Cleanup of an empty temporary voice room after restart"
+      ).catch(() => null);
+
+      delete db.voiceRooms[channelId];
+    }
+  }
+
+  saveData();
+
+  console.log("🎙️ מערכת החדרים הקוליים הזמניים הופעלה.");
 
   for (const messageId of Object.keys(db.giveaways)) {
     scheduleGiveaway(messageId);
@@ -2367,6 +2866,11 @@ async function monitorDestructiveAction(
 }
 
 client.on("channelDelete", channel => {
+  if (db.voiceRooms[channel.id]) {
+    delete db.voiceRooms[channel.id];
+    saveData();
+  }
+
   if (channel.guild) {
     void monitorDestructiveAction(
       channel.guild,
@@ -2413,6 +2917,14 @@ client.on("interactionCreate", async interaction => {
 
       if (commandName === "setup") {
         return showSetupMenu(interaction);
+      }
+
+      if (commandName === "setup-voice-rooms") {
+        return setupVoiceRooms(interaction);
+      }
+
+      if (commandName === "panel-voice-rooms") {
+        return createVoiceRoomsPanel(interaction);
       }
 
       if (commandName === "panel-tickets") {
@@ -2766,6 +3278,18 @@ client.on("interactionCreate", async interaction => {
     }
 
     // ===============================================
+    // TEMPORARY VOICE ROOM CONTROLS
+    // ===============================================
+
+    if (id === "voice_room_open") {
+      return controlVoiceRoom(interaction, true);
+    }
+
+    if (id === "voice_room_close") {
+      return controlVoiceRoom(interaction, false);
+    }
+
+    // ===============================================
     // VERIFICATION — ANTI-DUPLICATE
     // ===============================================
 
@@ -3033,11 +3557,9 @@ client.on("interactionCreate", async interaction => {
         );
       }
 
-      // הוספת המשתתף ושמירת הנתונים
       giveaway.participants.push(interaction.user.id);
       saveData();
 
-      // עדכון הודעת ההגרלה בתור כדי למנוע עדכונים מתנגשים
       const previousUpdate =
         giveawayUpdateQueues.get(messageId) || Promise.resolve();
 
