@@ -4,7 +4,7 @@
 // No AI | Anti-Duplicate | Tickets | Verification
 // Persistent Panels | Role Panel | Giveaways | Drops
 // Giveaway Reroll | Invite Tracking | User Info
-// Temporary Voice Rooms
+// Temporary Voice Rooms | Jamendo Music
 // =====================================================
 
 const http = require("http");
@@ -43,8 +43,23 @@ const {
   PermissionFlagsBits
 } = require("discord.js");
 
+const {
+  joinVoiceChannel,
+  createAudioPlayer,
+  createAudioResource,
+  AudioPlayerStatus,
+  VoiceConnectionStatus,
+  entersState,
+  StreamType
+} = require("@discordjs/voice");
+const { Readable } = require("node:stream");
 const fs = require("node:fs");
 const path = require("node:path");
+const ffmpegPath = require("ffmpeg-static");
+
+if (ffmpegPath) {
+  process.env.PATH = `${path.dirname(ffmpegPath)}${path.delimiter}${process.env.PATH || ""}`;
+}
 
 // =====================================================
 // CONFIGURATION
@@ -53,6 +68,7 @@ const path = require("node:path");
 const TOKEN = process.env.DISCORD_TOKEN;
 const CLIENT_ID = process.env.CLIENT_ID;
 const GUILD_ID = process.env.GUILD_ID;
+const JAMENDO_CLIENT_ID = process.env.JAMENDO_CLIENT_ID;
 
 const BRAND = "פלאפל טייקון - IL";
 const BIO = "Tycoon Falafel - IL";
@@ -156,7 +172,8 @@ function getConfig(guildId) {
     rolePanelRoles: [],
     voiceLobbyChannel: "",
     voicePanelMessageId: "",
-    voicePanelMessageChannelId: ""
+    voicePanelMessageChannelId: "",
+    musicCommandChannel: ""
   };
 
   db.config[guildId] = {
@@ -747,10 +764,12 @@ async function deleteTemporaryVoiceRoom(channel) {
       return;
     }
 
-    if (freshChannel.members.size > 0) {
+    const humans = freshChannel.members.filter(member => !member.user.bot);
+    if (humans.size > 0) {
       return;
     }
 
+    await stopMusicForVoiceRoom(channel.id);
     delete db.voiceRooms[channel.id];
     saveData();
 
@@ -875,7 +894,9 @@ async function createTemporaryVoiceRoom(member) {
           PermissionFlagsBits.ViewChannel,
           PermissionFlagsBits.Connect,
           PermissionFlagsBits.ManageChannels,
-          PermissionFlagsBits.MoveMembers
+          PermissionFlagsBits.MoveMembers,
+          PermissionFlagsBits.Speak,
+          PermissionFlagsBits.UseVAD
         ]
       }
     ];
@@ -981,6 +1002,295 @@ client.on("voiceStateUpdate", async (oldState, newState) => {
 });
 
 // =====================================================
+// JAMENDO MUSIC — TEMPORARY PRIVATE VOICE ROOMS
+// =====================================================
+
+const musicSessions = new Map();
+
+function formatMusicDuration(seconds) {
+  const value = Number(seconds);
+  if (!Number.isFinite(value) || value < 0) return "לא ידוע";
+  return `${Math.floor(value / 60)}:${String(Math.floor(value % 60)).padStart(2, "0")}`;
+}
+
+function musicTrackLabel(track) {
+  return `**${track.name || "רצועה ללא שם"}** — ${track.artist_name || "אמן לא ידוע"}`;
+}
+
+async function searchJamendoTrack(query) {
+  if (!JAMENDO_CLIENT_ID) {
+    throw new Error("חסר משתנה הסביבה JAMENDO_CLIENT_ID ב־Render.");
+  }
+
+  const url = new URL("https://api.jamendo.com/v3.0/tracks/");
+  url.searchParams.set("client_id", JAMENDO_CLIENT_ID);
+  url.searchParams.set("format", "json");
+  url.searchParams.set("limit", "10");
+  url.searchParams.set("search", query);
+  url.searchParams.set("audioformat", "mp31");
+  url.searchParams.set("include", "licenses");
+  url.searchParams.set("order", "popularity_total");
+
+  const response = await fetch(url, { signal: AbortSignal.timeout(20000) });
+  if (!response.ok) throw new Error(`Jamendo החזיר שגיאה (${response.status}).`);
+
+  const data = await response.json();
+  if (data.headers?.status === "failed") {
+    throw new Error(data.headers.error_message || "חיפוש המוזיקה נכשל.");
+  }
+
+  return (data.results || []).find(track => track.audio) || null;
+}
+
+async function destroyMusicSession(session, announce = false, text = "") {
+  if (!session || session.stopping) return;
+  session.stopping = true;
+  musicSessions.delete(session.voiceChannelId);
+
+  try { session.player?.stop(true); } catch {}
+  try { session.connection?.destroy(); } catch {}
+
+  if (announce && session.textChannel) {
+    await session.textChannel.send(text || "⏹️ מערכת המוזיקה נעצרה.").catch(() => null);
+  }
+}
+
+async function playNextMusic(session) {
+  if (!session || session.stopping || session.processing) return;
+  session.processing = true;
+
+  while (!session.stopping && session.queue.length) {
+    const track = session.queue.shift();
+
+    try {
+      const response = await fetch(track.audio, { signal: AbortSignal.timeout(30000) });
+      if (!response.ok || !response.body) {
+        throw new Error(`לא ניתן לטעון את השיר (${response.status}).`);
+      }
+
+      const stream = Readable.fromWeb(response.body);
+      const resource = createAudioResource(stream, {
+        inputType: StreamType.Arbitrary,
+        metadata: track
+      });
+
+      session.current = track;
+      session.player.play(resource);
+      session.processing = false;
+
+      await session.textChannel.send(
+        `🎶 עכשיו מתנגן: ${musicTrackLabel(track)}\n⏱️ אורך: **${formatMusicDuration(track.duration)}**`
+      ).catch(() => null);
+      return;
+    } catch (error) {
+      console.error("❌ שגיאה בהפעלת שיר Jamendo:", error.message);
+      await session.textChannel.send(
+        `⚠️ לא הצלחתי להפעיל את ${musicTrackLabel(track)}. מדלג לשיר הבא.`
+      ).catch(() => null);
+    }
+  }
+
+  session.processing = false;
+  if (!session.stopping && session.queue.length === 0) {
+    await destroyMusicSession(session, true, "🎵 התור הסתיים. יצאתי מהחדר הקולי.");
+  }
+}
+
+async function createMusicSession(guild, voiceChannel, textChannel) {
+  const connection = joinVoiceChannel({
+    channelId: voiceChannel.id,
+    guildId: guild.id,
+    adapterCreator: guild.voiceAdapterCreator,
+    selfDeaf: true
+  });
+
+  try {
+    await entersState(connection, VoiceConnectionStatus.Ready, 20000);
+  } catch {
+    connection.destroy();
+    throw new Error("לא הצלחתי להתחבר לחדר הקולי. בדקו הרשאות Connect ו־Speak.");
+  }
+
+  const player = createAudioPlayer();
+  connection.subscribe(player);
+
+  const session = {
+    guildId: guild.id,
+    voiceChannelId: voiceChannel.id,
+    connection,
+    player,
+    queue: [],
+    current: null,
+    processing: false,
+    stopping: false,
+    textChannel
+  };
+
+  player.on(AudioPlayerStatus.Idle, () => {
+    session.current = null;
+    void playNextMusic(session);
+  });
+
+  player.on("error", error => {
+    console.error("❌ שגיאת נגן מוזיקה:", error.message);
+    session.current = null;
+    void session.textChannel.send("⚠️ הייתה בעיה בניגון השיר. מנסה להמשיך לשיר הבא.").catch(() => null);
+    void playNextMusic(session);
+  });
+
+  connection.on("error", error => {
+    console.error("❌ שגיאת חיבור מוזיקה:", error.message);
+  });
+
+  connection.on(VoiceConnectionStatus.Disconnected, () => {
+    if (!session.stopping) {
+      void destroyMusicSession(session, true, "🔌 החיבור הקולי נותק. מערכת המוזיקה נעצרה.");
+    }
+  });
+
+  return session;
+}
+
+async function handleMusicMessage(message) {
+  const match = message.content.trim().match(/^!(y|skip|stop|queue)(?:\s+([\s\S]+))?$/i);
+  if (!match) return false;
+
+  const command = match[1].toLowerCase();
+  const query = (match[2] || "").trim();
+  const config = getConfig(message.guild.id);
+
+  if (!config.musicCommandChannel) {
+    await message.reply("⚙️ מערכת המוזיקה עדיין לא הוגדרה. מנהל השרת צריך להפעיל `/setup-music`.").catch(() => null);
+    return true;
+  }
+
+  if (message.channelId !== config.musicCommandChannel) {
+    await message.reply(`🎵 פקודות מוזיקה זמינות רק בחדר <#${config.musicCommandChannel}>.`).catch(() => null);
+    return true;
+  }
+
+  const voiceChannel = message.member?.voice?.channel;
+  if (!voiceChannel) {
+    await message.reply("🔊 צריך להיכנס לחדר הקולי האישי שלך קודם.").catch(() => null);
+    return true;
+  }
+
+  const room = db.voiceRooms[voiceChannel.id];
+  if (!room || room.guildId !== message.guild.id || room.ownerId !== message.author.id) {
+    await message.reply("🔒 אפשר להשתמש במוזיקה רק מתוך החדר הקולי הזמני האישי שלך.").catch(() => null);
+    return true;
+  }
+
+  const permissions = voiceChannel.permissionsFor(message.guild.members.me);
+  if (!permissions?.has(PermissionFlagsBits.Connect) || !permissions?.has(PermissionFlagsBits.Speak)) {
+    await message.reply("❌ חסרות לבוט הרשאות **Connect** ו־**Speak** בחדר הקולי.").catch(() => null);
+    return true;
+  }
+
+  let session = musicSessions.get(voiceChannel.id);
+
+  if (command === "y") {
+    if (!query) {
+      await message.reply("❌ שימוש נכון: `!y שם השיר או האמן`").catch(() => null);
+      return true;
+    }
+    if (query.length > 150) {
+      await message.reply("❌ החיפוש ארוך מדי. נסו שם שיר קצר יותר.").catch(() => null);
+      return true;
+    }
+
+    await message.channel.sendTyping().catch(() => null);
+    try {
+      const track = await searchJamendoTrack(query);
+      if (!track) {
+        await message.reply("🔎 לא מצאתי שיר מתאים ב־Jamendo. נסו חיפוש אחר.").catch(() => null);
+        return true;
+      }
+
+      if (!session) {
+        session = await createMusicSession(message.guild, voiceChannel, message.channel);
+        musicSessions.set(voiceChannel.id, session);
+      } else {
+        session.textChannel = message.channel;
+      }
+
+      session.queue.push(track);
+      const position = session.queue.length + (session.current ? 1 : 0);
+      await message.reply(`✅ נוסף לתור: ${musicTrackLabel(track)}\n📍 מיקום בתור: **${position}**`).catch(() => null);
+
+      if (!session.current && !session.processing) void playNextMusic(session);
+    } catch (error) {
+      console.error("❌ שגיאה בחיפוש Jamendo:", error);
+      await message.reply(`❌ ${error.message || "לא הצלחתי לחפש מוזיקה כרגע."}`).catch(() => null);
+    }
+    return true;
+  }
+
+  if (!session) {
+    await message.reply("🎵 אין כרגע מוזיקה שמתנגנת בחדר שלך.").catch(() => null);
+    return true;
+  }
+
+  session.textChannel = message.channel;
+
+  if (command === "skip") {
+    if (!session.current) {
+      await message.reply("⏭️ אין שיר פעיל שאפשר לדלג עליו.").catch(() => null);
+      return true;
+    }
+    session.player.stop(true);
+    await message.reply("⏭️ דילגתי לשיר הבא.").catch(() => null);
+    return true;
+  }
+
+  if (command === "stop") {
+    await destroyMusicSession(session);
+    await message.reply("⏹️ עצרתי את המוזיקה ויצאתי מהחדר הקולי.").catch(() => null);
+    return true;
+  }
+
+  if (command === "queue") {
+    const lines = [];
+    if (session.current) lines.push(`🎶 **מתנגן עכשיו:** ${musicTrackLabel(session.current)}`);
+    if (session.queue.length) {
+      lines.push("", "**הבאים בתור:**");
+      session.queue.slice(0, 10).forEach((track, index) => {
+        lines.push(`${index + 1}. ${musicTrackLabel(track)}`);
+      });
+    }
+    if (!lines.length) lines.push("התור ריק כרגע.");
+
+    await message.reply({
+      embeds: [makeEmbed("🎵 תור המוזיקה", lines.join("\n"), message.guild)]
+    }).catch(() => null);
+    return true;
+  }
+
+  return true;
+}
+
+async function setupMusic(interaction) {
+  const channel = interaction.options.getChannel("channel");
+  if (!channel || ![ChannelType.GuildText, ChannelType.GuildAnnouncement].includes(channel.type)) {
+    return replyPrivate(interaction, "❌ יש לבחור חדר טקסט רגיל.");
+  }
+
+  const config = getConfig(interaction.guild.id);
+  config.musicCommandChannel = channel.id;
+  saveData();
+
+  return replyPrivate(
+    interaction,
+    `✅ חדר פקודות המוזיקה הוגדר: ${channel}\n\nפקודות זמינות: \`!y שם שיר\`, \`!skip\`, \`!stop\`, \`!queue\`.`
+  );
+}
+
+async function stopMusicForVoiceRoom(channelId) {
+  const session = musicSessions.get(channelId);
+  if (session) await destroyMusicSession(session);
+}
+
+// =====================================================
 // SETUP OPTIONS
 // =====================================================
 
@@ -1061,6 +1371,18 @@ const commands = [
         .setDescription("בחרו את חדר הכניסה הקולי")
         .setRequired(true)
         .addChannelTypes(ChannelType.GuildVoice)
+    ),
+
+  new SlashCommandBuilder()
+    .setName("setup-music")
+    .setDescription("הגדרת חדר פקודות המוזיקה")
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addChannelOption(option =>
+      option
+        .setName("channel")
+        .setDescription("בחרו את חדר הטקסט לפקודות מוזיקה")
+        .setRequired(true)
+        .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)
     ),
 
   new SlashCommandBuilder()
@@ -1318,7 +1640,8 @@ client.once("ready", async () => {
       continue;
     }
 
-    if (channel.members.size === 0) {
+    if (channel.members.filter(member => !member.user.bot).size === 0) {
+      await stopMusicForVoiceRoom(channelId);
       await channel.delete(
         "Cleanup of an empty temporary voice room after restart"
       ).catch(() => null);
@@ -1330,6 +1653,7 @@ client.once("ready", async () => {
   saveData();
 
   console.log("🎙️ מערכת החדרים הקוליים הזמניים הופעלה.");
+  console.log("🎵 מערכת המוזיקה של Jamendo הופעלה.");
 
   for (const messageId of Object.keys(db.giveaways)) {
     scheduleGiveaway(messageId);
@@ -2794,6 +3118,13 @@ async function clearMessages(interaction) {
 client.on("messageCreate", async message => {
   if (!message.guild || message.author.bot) return;
 
+  // פקודות מוזיקה מטופלות לפני אנטי־ספאם.
+  const handledMusicCommand = await handleMusicMessage(message).catch(error => {
+    console.error("❌ שגיאה בפקודת מוזיקה:", error);
+    return false;
+  });
+  if (handledMusicCommand) return;
+
   const key = `${message.guild.id}:${message.author.id}`;
   const now = Date.now();
 
@@ -2809,16 +3140,8 @@ client.on("messageCreate", async message => {
     try {
       const member = message.member;
 
-      if (
-        member &&
-        !isStaff(member) &&
-        member.moderatable
-      ) {
-        await member.timeout(
-          60000,
-          "זוהתה הצפת הודעות"
-        );
-
+      if (member && !isStaff(member) && member.moderatable) {
+        await member.timeout(60000, "זוהתה הצפת הודעות");
         await sendSecurityLog(
           message.guild,
           "🚨 אנטי־ספאם",
@@ -2921,6 +3244,10 @@ client.on("interactionCreate", async interaction => {
 
       if (commandName === "setup-voice-rooms") {
         return setupVoiceRooms(interaction);
+      }
+
+      if (commandName === "setup-music") {
+        return setupMusic(interaction);
       }
 
       if (commandName === "panel-voice-rooms") {
