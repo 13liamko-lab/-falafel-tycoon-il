@@ -1435,7 +1435,7 @@ async function handleEconomyMessage(message) {
       new ButtonBuilder().setCustomId(`rps|${message.author.id}|paper`).setLabel("נייר").setEmoji("📄").setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId(`rps|${message.author.id}|scissors`).setLabel("מספריים").setEmoji("✂️").setStyle(ButtonStyle.Secondary)
     );
-    const sent = await message.reply({ embeds: [makeEmbed("✊ אבן, נייר ומספריים", "בחרו את המהלך שלכם נגד הבוט. המשחק ללא הימור.", message.guild)], components: [row] });
+    const sent = await message.reply({ embeds: [makeEmbed("✊ אבן, נייר ומספריים", "בחרו מהלך נגד הבוט: ניצחון מזכה ב־50 מטבעות ותיקו ב־10. בהפסד לא יורדים מטבעות.", message.guild)], components: [row] });
     rpsGames.set(sent.id, { userId: message.author.id, createdAt: Date.now() });
     return true;
   }
@@ -1460,7 +1460,7 @@ function blackjackTotal(cards) {
 function cardsText(cards) { return cards.map(c=>`${c.rank}${c.suit}`).join("  "); }
 function blackjackEmbed(game, guild, revealDealer) {
   const dealer = revealDealer ? cardsText(game.dealer) : `${game.dealer[0].rank}${game.dealer[0].suit}  🂠`;
-  const description = `**הקלפים שלך:** ${cardsText(game.player)}\n**הסכום שלך:** ${blackjackTotal(game.player)}\n\n**קלפי הדילר:** ${dealer}${revealDealer ? `\n**סכום הדילר:** ${blackjackTotal(game.dealer)}` : ""}\n\nמשחק בידור בלבד — ללא הימור וללא מטבעות.`;
+  const description = `**הקלפים שלך:** ${cardsText(game.player)}\n**הסכום שלך:** ${blackjackTotal(game.player)}\n\n**קלפי הדילר:** ${dealer}${revealDealer ? `\n**סכום הדילר:** ${blackjackTotal(game.dealer)}` : ""}\n\nמשחק בידור ללא הימור: ניצחון מזכה ב־100 מטבעות, תיקו ב־25, ובהפסד לא יורדים מטבעות.`;
   return makeEmbed("🃏 בלאק ג'ק", description, guild);
 }
 async function handleEconomyInteraction(interaction) {
@@ -1482,8 +1482,14 @@ async function handleEconomyInteraction(interaction) {
     if(interaction.user.id!==owner) return replyPrivate(interaction,"❌ המשחק הזה שייך למשתמש שפתח אותו.");
     const options=["rock","paper","scissors"], bot=options[Math.floor(Math.random()*3)];
     const names={rock:"🪨 אבן",paper:"📄 נייר",scissors:"✂️ מספריים"};
-    const result=choice===bot?"🤝 תיקו!":(choice==="rock"&&bot==="scissors")||(choice==="paper"&&bot==="rock")||(choice==="scissors"&&bot==="paper")?"🏆 ניצחת!":"🤖 הבוט ניצח!";
-    await interaction.update({embeds:[makeEmbed("✊ תוצאת המשחק",`הבחירה שלך: **${names[choice]}**\nהבחירה של הבוט: **${names[bot]}**\n\n${result}`,interaction.guild)],components:[]});
+    const won=(choice==="rock"&&bot==="scissors")||(choice==="paper"&&bot==="rock")||(choice==="scissors"&&bot==="paper");
+    const tied=choice===bot;
+    const result=tied?"🤝 תיקו!":won?"🏆 ניצחת!":"🤖 הבוט ניצח!";
+    const wallet=getWallet(interaction.guild.id,interaction.user.id);
+    const reward=won?50:tied?10:0;
+    wallet.balance+=reward; saveData();
+    const moneyLine=reward?`\n💰 קיבלת **${moneyFormat(reward)}** מטבעות!`:`\nלא קיבלת מטבעות בסיבוב הזה; היתרה שלך לא השתנתה.`;
+    await interaction.update({embeds:[makeEmbed("✊ תוצאת המשחק",`הבחירה שלך: **${names[choice]}**\nהבחירה של הבוט: **${names[bot]}**\n\n${result}${moneyLine}\nיתרה: **${moneyFormat(wallet.balance)}**`,interaction.guild)],components:[]});
     return;
   }
   if (id.startsWith("bj|")) {
@@ -1494,9 +1500,16 @@ async function handleEconomyInteraction(interaction) {
     if(action==="stand") { while(blackjackTotal(game.dealer)<17) game.dealer.push(game.deck.pop()); game.done=true; }
     if(game.done) {
       const p=blackjackTotal(game.player), d=blackjackTotal(game.dealer);
-      const result=p>21?"💥 עברת 21 — הדילר ניצח.":d>21||p>d?"🏆 ניצחת!":p===d?"🤝 תיקו!":"🤖 הדילר ניצח.";
+      const won=p<=21&&(d>21||p>d);
+      const tied=p<=21&&p===d;
+      const result=p>21?"💥 עברת 21 — הדילר ניצח.":won?"🏆 ניצחת!":tied?"🤝 תיקו!":"🤖 הדילר ניצח.";
+      const wallet=getWallet(guildId,userId);
+      const reward=won?100:tied?25:0;
+      wallet.balance+=reward; saveData();
+      const moneyLine=reward?`\n\n💰 קיבלת **${moneyFormat(reward)}** מטבעות!`:`\n\nלא קיבלת מטבעות בסיבוב הזה; היתרה שלך לא השתנתה.`;
       blackjackGames.delete(gameId);
-      await interaction.update({embeds:[blackjackEmbed(game,interaction.guild,true).setDescription(`${blackjackEmbed(game,interaction.guild,true).data.description}\n\n**${result}**`)],components:[]});
+      const finalEmbed=blackjackEmbed(game,interaction.guild,true).setDescription(`${blackjackEmbed(game,interaction.guild,true).data.description}\n\n**${result}**${moneyLine}\nיתרה: **${moneyFormat(wallet.balance)}**`);
+      await interaction.update({embeds:[finalEmbed],components:[]});
     } else await interaction.update({embeds:[blackjackEmbed(game,interaction.guild,false)],components:interaction.message.components});
   }
 }
