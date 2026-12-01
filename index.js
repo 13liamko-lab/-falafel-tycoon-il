@@ -108,7 +108,10 @@ function loadData() {
         verified: loaded.verified || {},
         invites: loaded.invites || {},
         inviteJoins: loaded.inviteJoins || {},
-        voiceRooms: loaded.voiceRooms || {}
+        voiceRooms: loaded.voiceRooms || {},
+        economy: loaded.economy || {},
+        wheel: loaded.wheel || {},
+        roleShop: loaded.roleShop || {}
       };
     }
   } catch (error) {
@@ -124,7 +127,10 @@ function loadData() {
     verified: {},
     invites: {},
     inviteJoins: {},
-    voiceRooms: {}
+    voiceRooms: {},
+    economy: {},
+    wheel: {},
+    roleShop: {}
   };
 }
 
@@ -1348,6 +1354,154 @@ const configOptions = [
 ];
 
 // =====================================================
+// ECONOMY, ROLE SHOP AND MINI GAMES
+// =====================================================
+
+const economyLocks = new Set();
+const rpsGames = new Map();
+const blackjackGames = new Map();
+const wheelRewards = [
+  { label: "50 מטבעות", amount: 50, weight: 35 },
+  { label: "100 מטבעות", amount: 100, weight: 25 },
+  { label: "250 מטבעות", amount: 250, weight: 15 },
+  { label: "500 מטבעות", amount: 500, weight: 5 },
+  { label: "לא זכית הפעם", amount: 0, weight: 20 }
+];
+
+function getWallet(guildId, userId) {
+  db.economy[guildId] ||= {};
+  db.economy[guildId][userId] ||= { balance: 0 };
+  return db.economy[guildId][userId];
+}
+function moneyFormat(amount) { return `${Math.max(0, Math.floor(amount)).toLocaleString("he-IL")} 🪙`; }
+function weightedWheelReward() {
+  const total = wheelRewards.reduce((sum, item) => sum + item.weight, 0);
+  let roll = Math.random() * total;
+  for (const item of wheelRewards) { roll -= item.weight; if (roll < 0) return item; }
+  return wheelRewards[0];
+}
+async function handleEconomyMessage(message) {
+  const content = message.content.trim();
+  const [rawCommand, ...args] = content.split(/\s+/);
+  const command = rawCommand.toLowerCase();
+  if (!["!balance", "!money", "!top", "!shop", "!buy", "!rps", "!blackjack", "!daily"].includes(command)) return false;
+  const wallet = getWallet(message.guild.id, message.author.id);
+  if (command === "!balance" || command === "!money") {
+    await message.reply({ embeds: [makeEmbed("💰 הארנק שלך", `היתרה של ${message.author}: **${moneyFormat(wallet.balance)}**`, message.guild)] });
+    return true;
+  }
+  if (command === "!top") {
+    const rows = Object.entries(db.economy[message.guild.id] || {}).sort((a,b) => b[1].balance-a[1].balance).slice(0,10);
+    const lines = await Promise.all(rows.map(async ([id, data], i) => {
+      const user = await client.users.fetch(id).catch(() => null);
+      return `**${i+1}.** ${user ? user.username : `משתמש ${id}`} — ${moneyFormat(data.balance)}`;
+    }));
+    await message.reply({ embeds: [makeEmbed("🏆 טבלת העשירים", lines.join("\n") || "עדיין אין נתונים.", message.guild)] });
+    return true;
+  }
+  if (command === "!shop") {
+    const shop = db.roleShop[message.guild.id] || {};
+    const entries = Object.entries(shop);
+    const embed = makeEmbed("🛒 חנות הרולים", entries.length ? entries.map(([id, item]) => `**${item.name}** — ${moneyFormat(item.price)}\nרכישה: \`!buy ${id}\``).join("\n\n") : "החנות עדיין ריקה. צוות השרת יכול להוסיף רולים.", message.guild);
+    await message.reply({ embeds: [embed] });
+    return true;
+  }
+  if (command === "!buy") {
+    const roleId = args[0];
+    const item = db.roleShop[message.guild.id]?.[roleId];
+    if (!item) { await message.reply("❌ הרול לא נמצא בחנות. השתמשו ב־`!shop`."); return true; }
+    const lock = `${message.guild.id}:${message.author.id}`;
+    if (economyLocks.has(lock)) { await message.reply("⏳ הבקשה הקודמת עדיין מתבצעת."); return true; }
+    economyLocks.add(lock);
+    try {
+      const member = await message.guild.members.fetch(message.author.id);
+      const role = await message.guild.roles.fetch(roleId).catch(() => null);
+      if (!role || role.managed || role.position >= message.guild.members.me.roles.highest.position) { await message.reply("❌ לא ניתן להעניק את הרול הזה. פנו לצוות."); return true; }
+      if (member.roles.cache.has(roleId)) { await message.reply("ℹ️ כבר יש לך את הרול הזה."); return true; }
+      if (wallet.balance < item.price) { await message.reply(`❌ אין לך מספיק מטבעות. המחיר: **${moneyFormat(item.price)}** | היתרה: **${moneyFormat(wallet.balance)}**`); return true; }
+      await member.roles.add(role, "רכישה בחנות הרולים עם מטבעות");
+      wallet.balance -= item.price; saveData();
+      await message.reply({ embeds: [makeEmbed("✅ הרכישה הצליחה!", `קיבלת את ${role}.\nשולם: **${moneyFormat(item.price)}**\nיתרה חדשה: **${moneyFormat(wallet.balance)}**`, message.guild)] });
+    } finally { economyLocks.delete(lock); }
+    return true;
+  }
+  if (command === "!daily") {
+    await message.reply("🎡 כדי להשתתף בגלגל המזל, חפשו את פאנל גלגל המזל שהצוות פרסם ולחצו על הכפתור.");
+    return true;
+  }
+  if (command === "!rps") {
+    const row = new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId(`rps|${message.author.id}|rock`).setLabel("אבן").setEmoji("🪨").setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId(`rps|${message.author.id}|paper`).setLabel("נייר").setEmoji("📄").setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId(`rps|${message.author.id}|scissors`).setLabel("מספריים").setEmoji("✂️").setStyle(ButtonStyle.Secondary)
+    );
+    const sent = await message.reply({ embeds: [makeEmbed("✊ אבן, נייר ומספריים", "בחרו את המהלך שלכם נגד הבוט. המשחק ללא הימור.", message.guild)], components: [row] });
+    rpsGames.set(sent.id, { userId: message.author.id, createdAt: Date.now() });
+    return true;
+  }
+  if (command === "!blackjack") {
+    const deck = [];
+    for (const suit of ["♠️","♥️","♦️","♣️"]) for (const rank of ["A","2","3","4","5","6","7","8","9","10","J","Q","K"]) deck.push({rank,suit,value: rank === "A" ? 11 : ["J","Q","K"].includes(rank) ? 10 : Number(rank)});
+    for (let i=deck.length-1;i>0;i--) { const j=Math.floor(Math.random()*(i+1)); [deck[i],deck[j]]=[deck[j],deck[i]]; }
+    const game = { userId: message.author.id, deck, player: [deck.pop(),deck.pop()], dealer: [deck.pop(),deck.pop()], done: false };
+    const id = message.id;
+    blackjackGames.set(id, game);
+    const row = new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`bj|${id}|hit`).setLabel("Hit — קלף נוסף").setStyle(ButtonStyle.Success), new ButtonBuilder().setCustomId(`bj|${id}|stand`).setLabel("Stand — עצור").setStyle(ButtonStyle.Secondary));
+    await message.reply({ embeds: [blackjackEmbed(game, message.guild, false)], components: [row] });
+    return true;
+  }
+  return false;
+}
+function blackjackTotal(cards) {
+  let total=cards.reduce((sum,c)=>sum+c.value,0), aces=cards.filter(c=>c.rank==="A").length;
+  while(total>21 && aces>0){total-=10;aces--;}
+  return total;
+}
+function cardsText(cards) { return cards.map(c=>`${c.rank}${c.suit}`).join("  "); }
+function blackjackEmbed(game, guild, revealDealer) {
+  const dealer = revealDealer ? cardsText(game.dealer) : `${game.dealer[0].rank}${game.dealer[0].suit}  🂠`;
+  const description = `**הקלפים שלך:** ${cardsText(game.player)}\n**הסכום שלך:** ${blackjackTotal(game.player)}\n\n**קלפי הדילר:** ${dealer}${revealDealer ? `\n**סכום הדילר:** ${blackjackTotal(game.dealer)}` : ""}\n\nמשחק בידור בלבד — ללא הימור וללא מטבעות.`;
+  return makeEmbed("🃏 בלאק ג'ק", description, guild);
+}
+async function handleEconomyInteraction(interaction) {
+  const id = interaction.customId;
+  if (id.startsWith("wheel_spin")) {
+    const guildId=interaction.guild.id, userId=interaction.user.id;
+    db.wheel[guildId] ||= {};
+    const last=db.wheel[guildId][userId] || 0;
+    const remaining=86400000-(Date.now()-last);
+    if (remaining>0) return replyPrivate(interaction, `⏳ כבר סובבת היום. אפשר לנסות שוב בעוד **${Math.ceil(remaining/3600000)} שעות**.`);
+    db.wheel[guildId][userId]=Date.now();
+    const prize=weightedWheelReward();
+    const wallet=getWallet(guildId,userId); wallet.balance+=prize.amount; saveData();
+    await interaction.update({ embeds:[makeEmbed("🎡 גלגל המזל", `🎉 ${interaction.user} סובב את הגלגל!\n\n**התוצאה: ${prize.label}**\nהיתרה שלך: **${moneyFormat(wallet.balance)}**\n\nאפשר לסובב שוב בעוד 24 שעות.`, interaction.guild)], components: interaction.message.components });
+    return;
+  }
+  if (id.startsWith("rps|")) {
+    const [,owner,choice]=id.split("|");
+    if(interaction.user.id!==owner) return replyPrivate(interaction,"❌ המשחק הזה שייך למשתמש שפתח אותו.");
+    const options=["rock","paper","scissors"], bot=options[Math.floor(Math.random()*3)];
+    const names={rock:"🪨 אבן",paper:"📄 נייר",scissors:"✂️ מספריים"};
+    const result=choice===bot?"🤝 תיקו!":(choice==="rock"&&bot==="scissors")||(choice==="paper"&&bot==="rock")||(choice==="scissors"&&bot==="paper")?"🏆 ניצחת!":"🤖 הבוט ניצח!";
+    await interaction.update({embeds:[makeEmbed("✊ תוצאת המשחק",`הבחירה שלך: **${names[choice]}**\nהבחירה של הבוט: **${names[bot]}**\n\n${result}`,interaction.guild)],components:[]});
+    return;
+  }
+  if (id.startsWith("bj|")) {
+    const [,gameId,action]=id.split("|"); const game=blackjackGames.get(gameId);
+    if(!game || game.done) return replyPrivate(interaction,"❌ המשחק כבר הסתיים או לא נמצא.");
+    if(interaction.user.id!==game.userId) return replyPrivate(interaction,"❌ המשחק הזה שייך למשתמש שפתח אותו.");
+    if(action==="hit") { game.player.push(game.deck.pop()); if(blackjackTotal(game.player)>21) game.done=true; }
+    if(action==="stand") { while(blackjackTotal(game.dealer)<17) game.dealer.push(game.deck.pop()); game.done=true; }
+    if(game.done) {
+      const p=blackjackTotal(game.player), d=blackjackTotal(game.dealer);
+      const result=p>21?"💥 עברת 21 — הדילר ניצח.":d>21||p>d?"🏆 ניצחת!":p===d?"🤝 תיקו!":"🤖 הדילר ניצח.";
+      blackjackGames.delete(gameId);
+      await interaction.update({embeds:[blackjackEmbed(game,interaction.guild,true).setDescription(`${blackjackEmbed(game,interaction.guild,true).data.description}\n\n**${result}**`)],components:[]});
+    } else await interaction.update({embeds:[blackjackEmbed(game,interaction.guild,false)],components:interaction.message.components});
+  }
+}
+
+// =====================================================
 // SLASH COMMANDS
 // =====================================================
 
@@ -1580,7 +1734,15 @@ const commands = [
     .setDescription("צפייה בנתוני דירוגי השירות")
     .setDefaultMemberPermissions(
       PermissionFlagsBits.ManageGuild
-    )
+    ),
+  new SlashCommandBuilder().setName("add-money").setDescription("הוספת מטבעות למשתמש").setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild).addUserOption(o=>o.setName("user").setDescription("משתמש").setRequired(true)).addIntegerOption(o=>o.setName("amount").setDescription("כמות מטבעות").setMinValue(1).setMaxValue(1000000).setRequired(true)),
+  new SlashCommandBuilder().setName("remove-money").setDescription("הורדת מטבעות ממשתמש").setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild).addUserOption(o=>o.setName("user").setDescription("משתמש").setRequired(true)).addIntegerOption(o=>o.setName("amount").setDescription("כמות מטבעות").setMinValue(1).setMaxValue(1000000).setRequired(true)),
+  new SlashCommandBuilder().setName("reset-money").setDescription("איפוס מטבעות למשתמש").setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild).addUserOption(o=>o.setName("user").setDescription("משתמש").setRequired(true)),
+  new SlashCommandBuilder().setName("daily-panel").setDescription("פרסום פאנל גלגל המזל היומי").setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+  new SlashCommandBuilder().setName("shop-add-role").setDescription("הוספת רול לחנות המטבעות").setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild).addRoleOption(o=>o.setName("role").setDescription("הרול למכירה").setRequired(true)).addIntegerOption(o=>o.setName("price").setDescription("מחיר במטבעות").setMinValue(1).setMaxValue(1000000).setRequired(true)),
+  new SlashCommandBuilder().setName("shop-remove-role").setDescription("הסרת רול מחנות המטבעות").setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild).addRoleOption(o=>o.setName("role").setDescription("הרול להסרה").setRequired(true)),
+  new SlashCommandBuilder().setName("shop-set-price").setDescription("שינוי מחיר רול בחנות").setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild).addRoleOption(o=>o.setName("role").setDescription("הרול").setRequired(true)).addIntegerOption(o=>o.setName("price").setDescription("מחיר חדש").setMinValue(1).setMaxValue(1000000).setRequired(true)),
+  new SlashCommandBuilder().setName("shop-list").setDescription("הצגת רולי החנות").setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
 ].map(command => command.toJSON());
 
 // =====================================================
@@ -3125,6 +3287,9 @@ client.on("messageCreate", async message => {
   });
   if (handledMusicCommand) return;
 
+  const handledEconomyCommand = await handleEconomyMessage(message).catch(error => { console.error("❌ שגיאת כלכלה:", error); return false; });
+  if (handledEconomyCommand) return;
+
   const key = `${message.guild.id}:${message.author.id}`;
   const now = Date.now();
 
@@ -3237,6 +3402,26 @@ client.on("interactionCreate", async interaction => {
 
     if (interaction.isChatInputCommand()) {
       const { commandName } = interaction;
+
+      if (["add-money", "remove-money", "reset-money"].includes(commandName)) {
+        const user=interaction.options.getUser("user"); const wallet=getWallet(interaction.guild.id,user.id);
+        if(commandName==="add-money") { const amount=interaction.options.getInteger("amount"); wallet.balance+=amount; saveData(); return replyPrivate(interaction,`✅ נוספו ${moneyFormat(amount)} ל־${user}. יתרה: **${moneyFormat(wallet.balance)}**`); }
+        if(commandName==="remove-money") { const amount=interaction.options.getInteger("amount"); const removed=Math.min(wallet.balance,amount); wallet.balance-=removed; saveData(); return replyPrivate(interaction,`✅ הוסרו ${moneyFormat(removed)} מ־${user}. יתרה: **${moneyFormat(wallet.balance)}**`); }
+        wallet.balance=0; saveData(); return replyPrivate(interaction,`✅ היתרה של ${user} אופסה.`);
+      }
+      if(commandName==="daily-panel") {
+        const row=new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId("wheel_spin").setLabel("סובב את הגלגל!").setEmoji("🎡").setStyle(ButtonStyle.Success));
+        await interaction.channel.send({embeds:[makeEmbed("🎡 גלגל המזל היומי", "לחצו על הכפתור כדי לסובב את הגלגל ולזכות במטבעות!\nכל משתמש יכול לסובב פעם אחת בכל 24 שעות. אין עלות להשתתפות.", interaction.guild)],components:[row]});
+        return replyPrivate(interaction,"✅ פאנל גלגל המזל פורסם!");
+      }
+      if(commandName==="shop-add-role") {
+        const role=interaction.options.getRole("role"), price=interaction.options.getInteger("price");
+        if(role.managed || role.position>=interaction.guild.members.me.roles.highest.position) return replyPrivate(interaction,"❌ הבוט לא יכול להעניק את הרול הזה. העבירו את רול הבוט מעליו.");
+        db.roleShop[interaction.guild.id] ||= {}; db.roleShop[interaction.guild.id][role.id]={name:role.name,price}; saveData(); return replyPrivate(interaction,`✅ ${role} נוסף לחנות במחיר **${moneyFormat(price)}**. מזהה לרכישה: \`${role.id}\``);
+      }
+      if(commandName==="shop-remove-role") { const role=interaction.options.getRole("role"); if(db.roleShop[interaction.guild.id]) delete db.roleShop[interaction.guild.id][role.id]; saveData(); return replyPrivate(interaction,`✅ ${role.name} הוסר מהחנות.`); }
+      if(commandName==="shop-set-price") { const role=interaction.options.getRole("role"), price=interaction.options.getInteger("price"), item=db.roleShop[interaction.guild.id]?.[role.id]; if(!item) return replyPrivate(interaction,"❌ הרול לא נמצא בחנות."); item.price=price; item.name=role.name; saveData(); return replyPrivate(interaction,`✅ המחיר של ${role} עודכן ל־**${moneyFormat(price)}**.`); }
+      if(commandName==="shop-list") { const entries=Object.entries(db.roleShop[interaction.guild.id]||{}); return replyPrivate(interaction, entries.length?entries.map(([id,item])=>`• ${item.name} — ${moneyFormat(item.price)} (\`${id}\`)`).join("\n"):"החנות ריקה."); }
 
       if (commandName === "setup") {
         return showSetupMenu(interaction);
@@ -3595,6 +3780,7 @@ client.on("interactionCreate", async interaction => {
     if (!interaction.isButton()) return;
 
     const id = interaction.customId;
+    if (id === "wheel_spin" || id.startsWith("rps|") || id.startsWith("bj|")) return handleEconomyInteraction(interaction);
 
     // ===============================================
     // BACK TO SETUP
