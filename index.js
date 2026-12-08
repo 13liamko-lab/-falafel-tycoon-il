@@ -111,7 +111,11 @@ function loadData() {
         voiceRooms: loaded.voiceRooms || {},
         economy: loaded.economy || {},
         wheel: loaded.wheel || {},
-        roleShop: loaded.roleShop || {}
+        roleShop: loaded.roleShop || {},
+        modRequests: loaded.modRequests || {},
+        staffRankHistory: loaded.staffRankHistory || {},
+        botAccess: loaded.botAccess || {},
+        bankHistory: loaded.bankHistory || {}
       };
     }
   } catch (error) {
@@ -130,11 +134,37 @@ function loadData() {
     voiceRooms: {},
     economy: {},
     wheel: {},
-    roleShop: {}
+    roleShop: {},
+    modRequests: {},
+    staffRankHistory: {},
+    botAccess: {},
+    bankHistory: {}
   };
 }
 
 const db = loadData();
+
+// בעל הבוט: עדיף להגדיר BOT_OWNER_ID כ-Discord User ID ב-Render.
+// שם המשתמש משמש גיבוי כדי לזהות את liam04051.
+const BOT_OWNER_USERNAME = "liam04051";
+const BOT_OWNER_ID = process.env.BOT_OWNER_ID || "";
+
+function isBotOwner(user) {
+  return Boolean(user && (
+    (BOT_OWNER_ID && user.id === BOT_OWNER_ID) ||
+    String(user.username || "").toLowerCase() === BOT_OWNER_USERNAME
+  ));
+}
+
+function hasBotAccess(userId) {
+  return Boolean(db.botAccess[userId] || (BOT_OWNER_ID && userId === BOT_OWNER_ID));
+}
+
+function getBankHistory(guildId, userId) {
+  return (db.bankHistory[guildId] || []).filter(
+    item => item.fromId === userId || item.toId === userId
+  ).slice(-5).reverse();
+}
 
 function saveData() {
   try {
@@ -179,7 +209,8 @@ function getConfig(guildId) {
     voiceLobbyChannel: "",
     voicePanelMessageId: "",
     voicePanelMessageChannelId: "",
-    musicCommandChannel: ""
+    musicCommandChannel: "",
+    staffUpdatesChannel: ""
   };
 
   db.config[guildId] = {
@@ -1312,6 +1343,16 @@ const configOptions = [
     kind: "channel"
   },
   {
+    label: "חדר בקשות קיק ובאן להנהלה",
+    value: "moderationRequestChannel",
+    kind: "channel"
+  },
+  {
+    label: "חדר עדכוני צוות (קידומים והורדות)",
+    value: "staffUpdatesChannel",
+    kind: "channel"
+  },
+  {
     label: "קטגוריית טיקטים",
     value: "ticketCategory",
     kind: "category"
@@ -1473,7 +1514,7 @@ async function handleEconomyInteraction(interaction) {
     if (remaining>0) return replyPrivate(interaction, `⏳ כבר סובבת היום. אפשר לנסות שוב בעוד **${Math.ceil(remaining/3600000)} שעות**.`);
     db.wheel[guildId][userId]=Date.now();
     const prize=weightedWheelReward();
-    const wallet=getWallet(guildId,userId); wallet.balance+=prize.amount; saveData();
+    const wallet=getWallet(interaction.guild.id,interaction.user.id); wallet.balance+=prize.amount; saveData();
     await interaction.update({ embeds:[makeEmbed("🎡 גלגל המזל", `🎉 ${interaction.user} סובב את הגלגל!\n\n**התוצאה: ${prize.label}**\nהיתרה שלך: **${moneyFormat(wallet.balance)}**\n\nאפשר לסובב שוב בעוד 24 שעות.`, interaction.guild)], components: interaction.message.components });
     return;
   }
@@ -1503,7 +1544,7 @@ async function handleEconomyInteraction(interaction) {
       const won=p<=21&&(d>21||p>d);
       const tied=p<=21&&p===d;
       const result=p>21?"💥 עברת 21 — הדילר ניצח.":won?"🏆 ניצחת!":tied?"🤝 תיקו!":"🤖 הדילר ניצח.";
-      const wallet=getWallet(guildId,userId);
+      const wallet=getWallet(interaction.guild.id,interaction.user.id);
       const reward=won?100:tied?25:0;
       wallet.balance+=reward; saveData();
       const moneyLine=reward?`\n\n💰 קיבלת **${moneyFormat(reward)}** מטבעות!`:`\n\nלא קיבלת מטבעות בסיבוב הזה; היתרה שלך לא השתנתה.`;
@@ -1514,11 +1555,164 @@ async function handleEconomyInteraction(interaction) {
   }
 }
 
+
+// =====================================================
+// STAFF MODERATION PANEL + EXTRA MINI GAMES
+// =====================================================
+const numberGames = new Map();
+const triviaQuestions = [
+  {q:"כמה שחקנים יש בקבוצת כדורגל על המגרש בתחילת משחק?",a:["9","10","11","12"],correct:2},
+  {q:"איזו מדינה זכתה במונדיאל 2022?",a:["צרפת","ארגנטינה","ברזיל","גרמניה"],correct:1},
+  {q:"כמה דקות נמשך משחק כדורגל רגיל ללא תוספת זמן?",a:["80","90","100","120"],correct:1}
+];
+const footballPlayers = ["ליאו מסי","כריסטיאנו רונאלדו","קיליאן אמבפה","ארלינג הולאנד","מוחמד סלאח"];
+function staffPanelRow() {
+  return new ActionRowBuilder().addComponents(
+    new StringSelectMenuBuilder().setCustomId("staffmod|action").setPlaceholder("בחרו פעולת ניהול")
+      .addOptions(
+        {label:"קיק",value:"kick",emoji:"👢"},
+        {label:"אזהרה",value:"warn",emoji:"⚠️"},
+        {label:"שינוי שם",value:"nick",emoji:"✏️"},
+        {label:"באן",value:"ban",emoji:"🔨"},
+        {label:"טיימאאוט",value:"timeout",emoji:"🔇"}
+      )
+  );
+}
+async function sendModLog(guild, title, actor, target, reason, extra="") {
+  const cfg=getConfig(guild.id);
+  const channel=cfg.logChannel ? guild.channels.cache.get(cfg.logChannel) : null;
+  if (!channel) return;
+  const embed=makeEmbed(title,
+    `**מבצע:** ${actor.tag} (${actor.id})\n**משתמש:** ${target.tag} (${target.id})\n**סיבה:** ${reason || "לא צוינה"}${extra ? `\n${extra}` : ""}\n**זמן:** <t:${Math.floor(Date.now()/1000)}:F>`, guild);
+  await channel.send({embeds:[embed]}).catch(()=>null);
+}
+async function handleStaffModSelect(interaction) {
+  if (!interaction.memberPermissions?.has(PermissionFlagsBits.ModerateMembers) &&
+      !interaction.memberPermissions?.has(PermissionFlagsBits.KickMembers) &&
+      !interaction.memberPermissions?.has(PermissionFlagsBits.BanMembers)) {
+    return replyPrivate(interaction,"❌ אין לך הרשאה להשתמש בפאנל הניהול.");
+  }
+  const action=interaction.values[0];
+  const modal=new ModalBuilder().setCustomId(`staffmodmodal|${action}`).setTitle("פעולת ניהול");
+  modal.addComponents(
+    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("target").setLabel("מזהה המשתמש").setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(25)),
+    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("reason").setLabel("סיבה").setStyle(TextInputStyle.Paragraph).setRequired(false).setMaxLength(400)),
+    ...(action==="nick" ? [new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("nickname").setLabel("שם חדש").setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(32))] : []),
+    ...(action==="timeout" ? [new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("minutes").setLabel("משך בדקות (1–40320)").setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(5))] : [])
+  );
+  await interaction.showModal(modal);
+}
+async function handleStaffModModal(interaction) {
+  const action=interaction.customId.split("|")[1];
+  const targetId=interaction.fields.getTextInputValue("target").trim();
+  const reason=interaction.fields.getTextInputValue("reason") || "לא צוינה סיבה";
+  if (!/^\d{17,20}$/.test(targetId)) return replyPrivate(interaction,"❌ מזהה משתמש לא תקין.");
+  const member=await interaction.guild.members.fetch(targetId).catch(()=>null);
+  const user=member?.user || await client.users.fetch(targetId).catch(()=>null);
+  if (!user) return replyPrivate(interaction,"❌ המשתמש לא נמצא.");
+  if (targetId===interaction.user.id) return replyPrivate(interaction,"❌ אי אפשר לבצע פעולה על עצמך.");
+  if (action === "kick" || action === "ban") {
+    const config = getConfig(interaction.guild.id);
+    const requestChannel = config.moderationRequestChannel
+      ? await interaction.guild.channels.fetch(config.moderationRequestChannel).catch(() => null)
+      : null;
+    if (!requestChannel || !requestChannel.isTextBased()) {
+      return replyPrivate(interaction, "❌ חדר בקשות קיק ובאן לא הוגדר. מנהל צריך לבחור אותו דרך /setup.");
+    }
+    const requestId = `${Date.now()}${Math.floor(Math.random()*1000)}`;
+    db.modRequests[requestId] = { guildId: interaction.guild.id, action, targetId, actorId: interaction.user.id, reason, status: "pending", createdAt: Date.now() };
+    saveData();
+    const row = new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId(`modreq|approve|${requestId}`).setLabel("אישור וביצוע").setEmoji("✅").setStyle(ButtonStyle.Success),
+      new ButtonBuilder().setCustomId(`modreq|deny|${requestId}`).setLabel("דחיית בקשה").setEmoji("❌").setStyle(ButtonStyle.Danger)
+    );
+    await requestChannel.send({ embeds: [makeEmbed(`📩 בקשת ${action === "kick" ? "קיק" : "באן"}`,
+      `**מבקש:** <@${interaction.user.id}>\n**משתמש:** <@${targetId}> (\`${targetId}\`)\n**סיבה:** ${reason}\n**סטטוס:** ממתין לאישור הנהלה`, interaction.guild)], components: [row] });
+    return replyPrivate(interaction, `📨 בקשת ${action === "kick" ? "קיק" : "באן"} נשלחה להנהלה. הפעולה תתבצע רק לאחר אישור.`);
+  }
+  try {
+    if (action==="kick") {
+      if (!member?.kickable) return replyPrivate(interaction,"❌ הבוט לא יכול להעיף את המשתמש הזה.");
+      await member.kick(reason);
+    } else if (action==="ban") {
+      if (!member?.bannable) return replyPrivate(interaction,"❌ הבוט לא יכול להרחיק את המשתמש הזה.");
+      await interaction.guild.members.ban(targetId,{reason});
+    } else if (action==="warn") {
+      await user.send(`⚠️ קיבלת אזהרה בשרת ${interaction.guild.name}.\nסיבה: ${reason}`).catch(()=>null);
+    } else if (action==="nick") {
+      if (!member?.moderatable) return replyPrivate(interaction,"❌ אין לבוט הרשאה לשנות את שם המשתמש.");
+      await member.setNickname(interaction.fields.getTextInputValue("nickname"),reason);
+    } else if (action==="timeout") {
+      const minutes=Number(interaction.fields.getTextInputValue("minutes"));
+      if (!Number.isInteger(minutes)||minutes<1||minutes>40320) return replyPrivate(interaction,"❌ יש להזין 1 עד 40320 דקות.");
+      if (!member?.moderatable) return replyPrivate(interaction,"❌ אין לבוט הרשאה לבצע טיימאאוט.");
+      await member.timeout(minutes*60000,reason);
+    }
+    await sendModLog(interaction.guild,`🛡️ פעולת צוות: ${action}`,interaction.user,user,reason,
+      action==="timeout" ? `משך: ${interaction.fields.getTextInputValue("minutes")} דקות` : "");
+    return replyPrivate(interaction,"✅ הפעולה בוצעה ונשלחה ללוגים.");
+  } catch(e) {
+    console.error("Staff moderation error:",e);
+    return replyPrivate(interaction,"❌ הפעולה נכשלה. בדקו הרשאות והיררכיית רולים.");
+  }
+}
+async function handleExtraGameMessage(message) {
+  const [cmd,arg]=message.content.trim().split(/\s+/);
+  if (cmd==="!number-start") {
+    if (!message.member.permissions.has(PermissionFlagsBits.ManageGuild)) {
+      await message.reply("❌ רק צוות יכול להפעיל משחק מספרים."); return true;
+    }
+    const secret=Math.floor(Math.random()*100)+1;
+    numberGames.set(message.channel.id,{secret,expires:Date.now()+300000,channelId:message.channel.id});
+    await message.channel.send({embeds:[makeEmbed("🔢 משחק ניחוש המספר","המשחק התחיל! נחשו מספר בין **1 ל־100**. כתבו מספר בצ'אט. תקבלו רמז אם המספר גבוה או נמוך מדי. הראשון שינחש נכון יזכה ב־**100 מטבעות**. המשחק יסתיים אחרי 5 דקות.",message.guild)]});
+    return true;
+  }
+  if (/^\d+$/.test(message.content.trim()) && numberGames.has(message.channel.id)) {
+    const game=numberGames.get(message.channel.id);
+    if (Date.now()>game.expires) {numberGames.delete(message.channel.id); await message.channel.send("⌛ המשחק הסתיים."); return false;}
+    const guess=Number(message.content.trim());
+    if (guess<1||guess>100) return false;
+    if (guess<game.secret) await message.reply("⬆️ המספר שלי גבוה יותר!");
+    else if (guess>game.secret) await message.reply("⬇️ המספר שלי נמוך יותר!");
+    else {
+      numberGames.delete(message.channel.id);
+      const wallet=getWallet(message.guild.id,message.author.id); wallet.balance+=100; saveData();
+      await message.channel.send({embeds:[makeEmbed("🏆 יש לנו מנצח!",`${message.author} ניחש נכון את המספר **${game.secret}** וזכה ב־**100 מטבעות**!\nיתרה חדשה: **${moneyFormat(wallet.balance)}**`,message.guild)]});
+    }
+    return true;
+  }
+  if (cmd==="!trivia") {
+    const q=triviaQuestions[Math.floor(Math.random()*triviaQuestions.length)];
+    const row=new ActionRowBuilder().addComponents(q.a.map((a,i)=>new ButtonBuilder().setCustomId(`trivia|${message.author.id}|${i}|${q.correct}`).setLabel(a).setStyle(ButtonStyle.Secondary)));
+    await message.reply({embeds:[makeEmbed("🧠 טריוויה",q.q,message.guild)],components:[row]}); return true;
+  }
+  if (cmd==="!guessplayer") {
+    const player=footballPlayers[Math.floor(Math.random()*footballPlayers.length)];
+    const hints={"ליאו מסי":"זכה במונדיאל עם ארגנטינה","כריסטיאנו רונאלדו":"שיחק בריאל מדריד ובמנצ'סטר יונייטד","קיליאן אמבפה":"זכה במונדיאל עם צרפת","ארלינג הולאנד":"חלוץ מנורווגיה","מוחמד סלאח":"כוכב מצרי ששיחק בליברפול"};
+    const row=new ActionRowBuilder().addComponents(new StringSelectMenuBuilder().setCustomId(`playerguess|${message.author.id}|${player}`).setPlaceholder("בחרו שחקן").addOptions(footballPlayers.map(p=>({label:p,value:p}))));
+    await message.reply({embeds:[makeEmbed("⚽ נחשו את שחקן הכדורגל",`רמז: **${hints[player]}**\nבחירה נכונה מזכה ב־75 מטבעות.`,message.guild)],components:[row]}); return true;
+  }
+  return false;
+}
+
 // =====================================================
 // SLASH COMMANDS
 // =====================================================
 
 const commands = [
+  new SlashCommandBuilder().setName("staff-panel").setDescription("פרסום פאנל ניהול לצוות").setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+  new SlashCommandBuilder()
+    .setName("staff-rank")
+    .setDescription("קידום או הורדה בדרגת חבר צוות")
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageRoles)
+    .addStringOption(o => o.setName("action").setDescription("סוג שינוי הדרגה").setRequired(true).addChoices(
+      { name: "קידום", value: "promotion" },
+      { name: "הורדה בדרגה", value: "demotion" }
+    ))
+    .addUserOption(o => o.setName("member").setDescription("חבר הצוות").setRequired(true))
+    .addRoleOption(o => o.setName("old_role").setDescription("הרול הנוכחי שלו").setRequired(true))
+    .addRoleOption(o => o.setName("new_role").setDescription("הרול החדש שלו").setRequired(true))
+    .addStringOption(o => o.setName("tip").setDescription("טיפ או הודעה אישית (לא חובה)").setRequired(false).setMaxLength(500)),
   new SlashCommandBuilder()
     .setName("setup")
     .setDescription("פתיחת תפריט הגדרות הבוט")
@@ -1755,7 +1949,18 @@ const commands = [
   new SlashCommandBuilder().setName("shop-add-role").setDescription("הוספת רול לחנות המטבעות").setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild).addRoleOption(o=>o.setName("role").setDescription("הרול למכירה").setRequired(true)).addIntegerOption(o=>o.setName("price").setDescription("מחיר במטבעות").setMinValue(1).setMaxValue(1000000).setRequired(true)),
   new SlashCommandBuilder().setName("shop-remove-role").setDescription("הסרת רול מחנות המטבעות").setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild).addRoleOption(o=>o.setName("role").setDescription("הרול להסרה").setRequired(true)),
   new SlashCommandBuilder().setName("shop-set-price").setDescription("שינוי מחיר רול בחנות").setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild).addRoleOption(o=>o.setName("role").setDescription("הרול").setRequired(true)).addIntegerOption(o=>o.setName("price").setDescription("מחיר חדש").setMinValue(1).setMaxValue(1000000).setRequired(true)),
-  new SlashCommandBuilder().setName("shop-list").setDescription("הצגת רולי החנות").setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+  new SlashCommandBuilder().setName("shop-list").setDescription("הצגת רולי החנות").setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+  new SlashCommandBuilder().setName("bot-access").setDescription("ניהול הרשאות גישה לבוט — בעל הבוט בלבד")
+    .addStringOption(o => o.setName("action").setDescription("פעולה").setRequired(true).addChoices(
+      { name: "אישור גישה", value: "add" },
+      { name: "חסימת גישה", value: "remove" },
+      { name: "הצגת מורשים", value: "list" }
+    ))
+    .addUserOption(o => o.setName("user").setDescription("משתמש להוספה או להסרה").setRequired(false)),
+  new SlashCommandBuilder().setName("transfer").setDescription("העברת מטבעות לחבר")
+    .addUserOption(o => o.setName("user").setDescription("למי להעביר").setRequired(true))
+    .addIntegerOption(o => o.setName("amount").setDescription("כמות מטבעות").setRequired(true).setMinValue(1).setMaxValue(1000000)),
+  new SlashCommandBuilder().setName("bank").setDescription("צפייה ביתרת הבנק ובהעברות האחרונות")
 ].map(command => command.toJSON());
 
 // =====================================================
@@ -3292,6 +3497,7 @@ async function clearMessages(interaction) {
 
 client.on("messageCreate", async message => {
   if (!message.guild || message.author.bot) return;
+  if (!isBotOwner(message.author) && !hasBotAccess(message.author.id)) return;
 
   // פקודות מוזיקה מטופלות לפני אנטי־ספאם.
   const handledMusicCommand = await handleMusicMessage(message).catch(error => {
@@ -3299,6 +3505,9 @@ client.on("messageCreate", async message => {
     return false;
   });
   if (handledMusicCommand) return;
+
+  const handledExtraGame = await handleExtraGameMessage(message).catch(error => { console.error("Extra game error:",error); return false; });
+  if (handledExtraGame) return;
 
   const handledEconomyCommand = await handleEconomyMessage(message).catch(error => { console.error("❌ שגיאת כלכלה:", error); return false; });
   if (handledEconomyCommand) return;
@@ -3409,6 +3618,23 @@ client.on("interactionCreate", async interaction => {
   }
 
   try {
+    // חסימת שימוש בבוט למי שלא קיבל הרשאה; בעל הבוט תמיד מורשה.
+    if (!isBotOwner(interaction.user) && !hasBotAccess(interaction.user.id)) {
+      return replyPrivate(interaction, "🔒 אין לך הרשאה להשתמש בבוט. פנה לבעל הבוט לקבלת גישה.");
+    }
+    if (interaction.isStringSelectMenu() && interaction.customId==="staffmod|action") return await handleStaffModSelect(interaction);
+    if (interaction.isModalSubmit() && interaction.customId.startsWith("staffmodmodal|")) return await handleStaffModModal(interaction);
+    if (interaction.isButton() && interaction.customId.startsWith("trivia|")) {
+      const [,owner,choice,correct]=interaction.customId.split("|");
+      if (interaction.user.id!==owner) return replyPrivate(interaction,"החידון הזה נפתח למשתמש אחר.");
+      const won=Number(choice)===Number(correct); const wallet=getWallet(interaction.guild.id,interaction.user.id); if(won){wallet.balance+=30;saveData();}
+      return interaction.update({embeds:[makeEmbed("🧠 תוצאת טריוויה",won?`🏆 נכון! קיבלת 30 מטבעות. יתרה: ${moneyFormat(wallet.balance)}`:"❌ לא נכון הפעם. אפשר לנסות שוב עם !trivia.",interaction.guild)],components:[]});
+    }
+    if (interaction.isStringSelectMenu() && interaction.customId.startsWith("playerguess|")) {
+      const [,owner,answer]=interaction.customId.split("|"); if(interaction.user.id!==owner) return replyPrivate(interaction,"המשחק הזה נפתח למשתמש אחר.");
+      const won=interaction.values[0]===answer; const wallet=getWallet(interaction.guild.id,interaction.user.id); if(won){wallet.balance+=75;saveData();}
+      return interaction.update({embeds:[makeEmbed("⚽ תוצאת ניחוש",won?`🏆 נכון! ${answer}. קיבלת 75 מטבעות.`:`❌ לא נכון. התשובה הייתה ${answer}.`,interaction.guild)],components:[]});
+    }
     // ===============================================
     // SLASH COMMANDS
     // ===============================================
@@ -3416,6 +3642,125 @@ client.on("interactionCreate", async interaction => {
     if (interaction.isChatInputCommand()) {
       const { commandName } = interaction;
 
+      if (commandName === "bot-access") {
+        if (!isBotOwner(interaction.user)) return replyPrivate(interaction, "❌ רק בעל הבוט liam04051 יכול לנהל הרשאות.");
+        const action = interaction.options.getString("action");
+        const target = interaction.options.getUser("user");
+        if (action === "list") {
+          const ids = Object.keys(db.botAccess);
+          const lines = await Promise.all(ids.map(async id => {
+            const user = await client.users.fetch(id).catch(() => null);
+            return `• ${user ? `${user.tag} (${user})` : `משתמש \`${id}\``}`;
+          }));
+          return replyPrivate(interaction, `**משתמשים מורשים (${ids.length}):**\\n${lines.join("\\n") || "אין משתמשים מורשים נוספים."}`);
+        }
+        if (!target) return replyPrivate(interaction, "❌ בפעולה הזאת צריך לבחור משתמש.");
+        if (isBotOwner(target)) return replyPrivate(interaction, "❌ אי אפשר להסיר את הרשאת בעל הבוט.");
+        if (action === "add") {
+          db.botAccess[target.id] = { addedBy: interaction.user.id, addedAt: Date.now() };
+          saveData();
+          return replyPrivate(interaction, `✅ ${target} קיבל הרשאה להשתמש בבוט.`);
+        }
+        delete db.botAccess[target.id];
+        saveData();
+        return replyPrivate(interaction, `🔒 ההרשאה של ${target} הוסרה. הוא לא יוכל להשתמש בבוט.`);
+      }
+
+      if (commandName === "transfer") {
+        const recipient = interaction.options.getUser("user");
+        const amount = interaction.options.getInteger("amount");
+        if (recipient.bot) return replyPrivate(interaction, "❌ אי אפשר להעביר מטבעות לבוט.");
+        if (recipient.id === interaction.user.id) return replyPrivate(interaction, "❌ אי אפשר להעביר כסף לעצמך.");
+        const senderWallet = getWallet(interaction.guild.id, interaction.user.id);
+        const recipientWallet = getWallet(interaction.guild.id, recipient.id);
+        if (senderWallet.balance < amount) return replyPrivate(interaction, `❌ אין לך מספיק מטבעות. היתרה שלך: **${moneyFormat(senderWallet.balance)}**`);
+        senderWallet.balance -= amount;
+        recipientWallet.balance += amount;
+        db.bankHistory[interaction.guild.id] ||= [];
+        db.bankHistory[interaction.guild.id].push({
+          fromId: interaction.user.id, toId: recipient.id, amount, createdAt: Date.now()
+        });
+        if (db.bankHistory[interaction.guild.id].length > 1000) db.bankHistory[interaction.guild.id] = db.bankHistory[interaction.guild.id].slice(-1000);
+        saveData();
+        await sendLog(interaction.guild, "🏦 העברת מטבעות בבנק", `שולח: ${interaction.user}\\nמקבל: ${recipient}\\nסכום: ${moneyFormat(amount)}`);
+        return replyPrivate(interaction, `✅ העברת בהצלחה **${moneyFormat(amount)}** אל ${recipient}.\\nהיתרה החדשה שלך: **${moneyFormat(senderWallet.balance)}**`);
+      }
+
+      if (commandName === "bank") {
+        const wallet = getWallet(interaction.guild.id, interaction.user.id);
+        const history = getBankHistory(interaction.guild.id, interaction.user.id);
+        const lines = history.map(item => {
+          const outgoing = item.fromId === interaction.user.id;
+          return `${outgoing ? "↗️ אל" : "↙️ מאת"} <@${outgoing ? item.toId : item.fromId}> — **${moneyFormat(item.amount)}**`;
+        });
+        return replyPrivate(interaction, `🏦 **הבנק האישי שלך**\\nיתרה: **${moneyFormat(wallet.balance)}**\\n\\n**5 העברות אחרונות:**\\n${lines.join("\\n") || "אין עדיין העברות."}`);
+      }
+
+      if (commandName==="staff-panel") { await interaction.channel.send({embeds:[makeEmbed("🛡️ פאנל ניהול צוות","בחרו פעולה מהתפריט. יש להזין מזהה משתמש וסיבה; חלק מהפעולות דורשות הרשאות מתאימות.",interaction.guild)],components:[staffPanelRow()]}); return replyPrivate(interaction,"✅ פאנל הניהול פורסם."); }
+      if (commandName === "staff-rank") {
+        const action = interaction.options.getString("action");
+        const user = interaction.options.getUser("member");
+        const oldRole = interaction.options.getRole("old_role");
+        const newRole = interaction.options.getRole("new_role");
+        const tip = interaction.options.getString("tip") || "";
+        const guild = interaction.guild;
+        const config = getConfig(guild.id);
+        const updatesChannel = await fetchTextChannel(guild, config.staffUpdatesChannel);
+
+        if (!updatesChannel) return replyPrivate(interaction, "❌ לא הוגדר חדר עדכוני צוות. היכנסו ל־`/setup` והגדירו את חדר עדכוני הצוות.");
+        if (oldRole.id === newRole.id) return replyPrivate(interaction, "❌ בחרתם את אותו הרול כרול נוכחי וכרול חדש.");
+        if (oldRole.managed || newRole.managed || oldRole.position >= guild.members.me.roles.highest.position || newRole.position >= guild.members.me.roles.highest.position) {
+          return replyPrivate(interaction, "❌ הבוט לא יכול לנהל אחד מהרולים שנבחרו. העבירו את רול הבוט מעליהם בהיררכיית הרולים.");
+        }
+
+        const member = await guild.members.fetch(user.id).catch(() => null);
+        if (!member) return replyPrivate(interaction, "❌ לא הצלחתי למצוא את המשתמש בשרת.");
+        if (!member.roles.cache.has(oldRole.id)) return replyPrivate(interaction, `❌ למשתמש אין כרגע את הרול ${oldRole}. בדקו שבחרתם את הרול הנוכחי הנכון.`);
+        if (member.id === interaction.user.id && !interaction.memberPermissions.has(PermissionFlagsBits.Administrator)) {
+          return replyPrivate(interaction, "❌ לא ניתן לשנות לעצמכם דרגה באמצעות הפקודה הזו.");
+        }
+
+        const nicknameBase = member.nickname || member.user.username;
+        const cleanedBase = nicknameBase.replace(/^\[[^\]]+\]\s*/, "").replace(/^.+?\s\|\s/, "").trim() || member.user.username;
+        const newNickname = `${newRole.name} | ${cleanedBase}`.slice(0, 32);
+
+        let nicknameUpdated = true;
+        try {
+          await member.roles.add(newRole, `שינוי דרגת צוות על ידי ${interaction.user.tag}`);
+          await member.roles.remove(oldRole, `שינוי דרגת צוות על ידי ${interaction.user.tag}`);
+          await member.setNickname(newNickname, "עדכון כינוי בעקבות שינוי דרגת צוות");
+        } catch (error) {
+          if (member.roles.cache.has(newRole.id) && !member.roles.cache.has(oldRole.id)) {
+            console.warn("Staff nickname update failed:", error.message);
+            nicknameUpdated = false;
+          } else {
+            console.error("Staff rank update failed:", error);
+            return replyPrivate(interaction, "❌ לא הצלחתי לעדכן את הרולים. בדקו שלבוט יש הרשאת ניהול רולים ושהרולים נמצאים מתחת לרול של הבוט.");
+          }
+        }
+
+        db.staffRankHistory[guild.id] ||= [];
+        db.staffRankHistory[guild.id].push({
+          userId: member.id, action, oldRoleId: oldRole.id, newRoleId: newRole.id,
+          actorId: interaction.user.id, tip, createdAt: Date.now()
+        });
+        if (db.staffRankHistory[guild.id].length > 500) db.staffRankHistory[guild.id] = db.staffRankHistory[guild.id].slice(-500);
+        saveData();
+
+        const isPromotion = action === "promotion";
+        const heading = isPromotion ? "🎉 קידום בדרגת הצוות!" : "📉 עדכון דרגת צוות";
+        const body = [
+          `${member} כל הכבוד! ${isPromotion ? "קודמתם" : "דרגתכם עודכנה"} בצוות **פלאפל טייקון**.`,
+          `**דרגה קודמת:** ${oldRole}`,
+          `**דרגה חדשה:** ${newRole}`,
+          `**עודכן על ידי:** ${interaction.user}`,
+          tip ? `
+💡 **טיפ אישי:**\n${tip}` : ""
+        ].filter(Boolean).join("\n");
+        await updatesChannel.send({ content: `${member}`, embeds: [makeEmbed(heading, body, guild)], allowedMentions: { users: [member.id] } });
+        await sendLog(guild, isPromotion ? "🎉 קידום צוות" : "📉 הורדה בדרגת צוות", `משתמש: ${member}\nדרגה קודמת: ${oldRole.name}\nדרגה חדשה: ${newRole.name}\nבוצע על ידי: ${interaction.user}\nטיפ: ${tip || "לא נמסר"}`);
+        return replyPrivate(interaction, `✅ ${isPromotion ? "הקידום" : "עדכון הדרגה"} של ${user} בוצע בהצלחה. הרולים עודכנו והודעה נשלחה ל־${updatesChannel}.${nicknameUpdated ? " הכינוי עודכן לפי הדרגה החדשה." : " ⚠️ הרולים עודכנו, אבל לא הצלחתי לשנות את הכינוי — בדקו הרשאת ניהול כינויים לבוט."}`);
+      }
       if (["add-money", "remove-money", "reset-money"].includes(commandName)) {
         const user=interaction.options.getUser("user"); const wallet=getWallet(interaction.guild.id,user.id);
         if(commandName==="add-money") { const amount=interaction.options.getInteger("amount"); wallet.balance+=amount; saveData(); return replyPrivate(interaction,`✅ נוספו ${moneyFormat(amount)} ל־${user}. יתרה: **${moneyFormat(wallet.balance)}**`); }
@@ -3793,6 +4138,36 @@ client.on("interactionCreate", async interaction => {
     if (!interaction.isButton()) return;
 
     const id = interaction.customId;
+    if (id.startsWith("modreq|")) {
+      if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild) && !interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
+        return replyPrivate(interaction, "❌ רק הנהלת השרת יכולה לאשר או לדחות בקשות.");
+      }
+      const [, decision, requestId] = id.split("|");
+      const request = db.modRequests[requestId];
+      if (!request || request.guildId !== interaction.guild.id || request.status !== "pending") {
+        return replyPrivate(interaction, "❌ הבקשה לא קיימת או שכבר טופלה.");
+      }
+      if (decision === "deny") {
+        request.status = "denied"; request.resolvedBy = interaction.user.id; request.resolvedAt = Date.now(); saveData();
+        await interaction.update({ embeds: [makeEmbed("❌ הבקשה נדחתה", `הבקשה נדחתה על ידי <@${interaction.user.id}>.\nמבקש: <@${request.actorId}>\nמשתמש: <@${request.targetId}>`, interaction.guild)], components: [] });
+        await sendLog(interaction.guild, "❌ בקשת ענישה נדחתה", `הנהלה: ${interaction.user.tag}\nמבקש: <@${request.actorId}>\nיעד: <@${request.targetId}>\nפעולה: ${request.action}\nסיבה: ${request.reason}`);
+        return;
+      }
+      try {
+        const member = await interaction.guild.members.fetch(request.targetId).catch(() => null);
+        if (request.action === "kick") {
+          if (!member?.kickable) return replyPrivate(interaction, "❌ הבוט לא יכול לבצע קיק למשתמש הזה. בדקו היררכיית תפקידים.");
+          await member.kick(`אושר על ידי ${interaction.user.tag}. מבקש: ${request.actorId}. סיבה: ${request.reason}`);
+        } else if (request.action === "ban") {
+          if (member && !member.bannable) return replyPrivate(interaction, "❌ הבוט לא יכול לבצע באן למשתמש הזה. בדקו היררכיית תפקידים.");
+          await interaction.guild.members.ban(request.targetId, { reason: `אושר על ידי ${interaction.user.tag}. מבקש: ${request.actorId}. סיבה: ${request.reason}` });
+        }
+        request.status = "approved"; request.resolvedBy = interaction.user.id; request.resolvedAt = Date.now(); saveData();
+        await interaction.update({ embeds: [makeEmbed("✅ הבקשה אושרה והפעולה בוצעה", `**פעולה:** ${request.action === "kick" ? "קיק" : "באן"}\n**משתמש:** <@${request.targetId}>\n**מבקש:** <@${request.actorId}>\n**אושר על ידי:** <@${interaction.user.id}>\n**סיבה:** ${request.reason}`, interaction.guild)], components: [] });
+        await sendLog(interaction.guild, "🛡️ בקשת ענישה אושרה ובוצעה", `הנהלה: ${interaction.user.tag}\nמבקש: <@${request.actorId}>\nיעד: <@${request.targetId}>\nפעולה: ${request.action}\nסיבה: ${request.reason}`);
+      } catch (error) { console.error("Moderation approval failed:", error); return replyPrivate(interaction, "❌ הביצוע נכשל. בדקו הרשאות והיררכיית תפקידים של הבוט."); }
+      return;
+    }
     if (id === "wheel_spin" || id.startsWith("rps|") || id.startsWith("bj|")) return handleEconomyInteraction(interaction);
 
     // ===============================================
