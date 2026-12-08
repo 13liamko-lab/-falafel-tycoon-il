@@ -114,7 +114,6 @@ function loadData() {
         roleShop: loaded.roleShop || {},
         modRequests: loaded.modRequests || {},
         staffRankHistory: loaded.staffRankHistory || {},
-        botAccess: loaded.botAccess || {},
         bankHistory: loaded.bankHistory || {}
       };
     }
@@ -137,28 +136,11 @@ function loadData() {
     roleShop: {},
     modRequests: {},
     staffRankHistory: {},
-    botAccess: {},
     bankHistory: {}
   };
 }
 
 const db = loadData();
-
-// בעל הבוט: עדיף להגדיר BOT_OWNER_ID כ-Discord User ID ב-Render.
-// שם המשתמש משמש גיבוי כדי לזהות את liam04051.
-const BOT_OWNER_USERNAME = "liam04051";
-const BOT_OWNER_ID = process.env.BOT_OWNER_ID || "";
-
-function isBotOwner(user) {
-  return Boolean(user && (
-    (BOT_OWNER_ID && user.id === BOT_OWNER_ID) ||
-    String(user.username || "").toLowerCase() === BOT_OWNER_USERNAME
-  ));
-}
-
-function hasBotAccess(userId) {
-  return Boolean(db.botAccess[userId] || (BOT_OWNER_ID && userId === BOT_OWNER_ID));
-}
 
 function getBankHistory(guildId, userId) {
   return (db.bankHistory[guildId] || []).filter(
@@ -1950,13 +1932,6 @@ const commands = [
   new SlashCommandBuilder().setName("shop-remove-role").setDescription("הסרת רול מחנות המטבעות").setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild).addRoleOption(o=>o.setName("role").setDescription("הרול להסרה").setRequired(true)),
   new SlashCommandBuilder().setName("shop-set-price").setDescription("שינוי מחיר רול בחנות").setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild).addRoleOption(o=>o.setName("role").setDescription("הרול").setRequired(true)).addIntegerOption(o=>o.setName("price").setDescription("מחיר חדש").setMinValue(1).setMaxValue(1000000).setRequired(true)),
   new SlashCommandBuilder().setName("shop-list").setDescription("הצגת רולי החנות").setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
-  new SlashCommandBuilder().setName("bot-access").setDescription("ניהול הרשאות גישה לבוט — בעל הבוט בלבד")
-    .addStringOption(o => o.setName("action").setDescription("פעולה").setRequired(true).addChoices(
-      { name: "אישור גישה", value: "add" },
-      { name: "חסימת גישה", value: "remove" },
-      { name: "הצגת מורשים", value: "list" }
-    ))
-    .addUserOption(o => o.setName("user").setDescription("משתמש להוספה או להסרה").setRequired(false)),
   new SlashCommandBuilder().setName("transfer").setDescription("העברת מטבעות לחבר")
     .addUserOption(o => o.setName("user").setDescription("למי להעביר").setRequired(true))
     .addIntegerOption(o => o.setName("amount").setDescription("כמות מטבעות").setRequired(true).setMinValue(1).setMaxValue(1000000)),
@@ -3497,7 +3472,6 @@ async function clearMessages(interaction) {
 
 client.on("messageCreate", async message => {
   if (!message.guild || message.author.bot) return;
-  if (!isBotOwner(message.author) && !hasBotAccess(message.author.id)) return;
 
   // פקודות מוזיקה מטופלות לפני אנטי־ספאם.
   const handledMusicCommand = await handleMusicMessage(message).catch(error => {
@@ -3618,10 +3592,6 @@ client.on("interactionCreate", async interaction => {
   }
 
   try {
-    // חסימת שימוש בבוט למי שלא קיבל הרשאה; בעל הבוט תמיד מורשה.
-    if (!isBotOwner(interaction.user) && !hasBotAccess(interaction.user.id)) {
-      return replyPrivate(interaction, "🔒 אין לך הרשאה להשתמש בבוט. פנה לבעל הבוט לקבלת גישה.");
-    }
     if (interaction.isStringSelectMenu() && interaction.customId==="staffmod|action") return await handleStaffModSelect(interaction);
     if (interaction.isModalSubmit() && interaction.customId.startsWith("staffmodmodal|")) return await handleStaffModModal(interaction);
     if (interaction.isButton() && interaction.customId.startsWith("trivia|")) {
@@ -3641,30 +3611,6 @@ client.on("interactionCreate", async interaction => {
 
     if (interaction.isChatInputCommand()) {
       const { commandName } = interaction;
-
-      if (commandName === "bot-access") {
-        if (!isBotOwner(interaction.user)) return replyPrivate(interaction, "❌ רק בעל הבוט liam04051 יכול לנהל הרשאות.");
-        const action = interaction.options.getString("action");
-        const target = interaction.options.getUser("user");
-        if (action === "list") {
-          const ids = Object.keys(db.botAccess);
-          const lines = await Promise.all(ids.map(async id => {
-            const user = await client.users.fetch(id).catch(() => null);
-            return `• ${user ? `${user.tag} (${user})` : `משתמש \`${id}\``}`;
-          }));
-          return replyPrivate(interaction, `**משתמשים מורשים (${ids.length}):**\\n${lines.join("\\n") || "אין משתמשים מורשים נוספים."}`);
-        }
-        if (!target) return replyPrivate(interaction, "❌ בפעולה הזאת צריך לבחור משתמש.");
-        if (isBotOwner(target)) return replyPrivate(interaction, "❌ אי אפשר להסיר את הרשאת בעל הבוט.");
-        if (action === "add") {
-          db.botAccess[target.id] = { addedBy: interaction.user.id, addedAt: Date.now() };
-          saveData();
-          return replyPrivate(interaction, `✅ ${target} קיבל הרשאה להשתמש בבוט.`);
-        }
-        delete db.botAccess[target.id];
-        saveData();
-        return replyPrivate(interaction, `🔒 ההרשאה של ${target} הוסרה. הוא לא יוכל להשתמש בבוט.`);
-      }
 
       if (commandName === "transfer") {
         const recipient = interaction.options.getUser("user");
