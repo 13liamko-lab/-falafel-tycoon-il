@@ -1542,6 +1542,11 @@ async function handleEconomyInteraction(interaction) {
 // STAFF MODERATION PANEL + EXTRA MINI GAMES
 // =====================================================
 const numberGames = new Map();
+const memoryGames = new Map();
+const reactionGames = new Map();
+const tttGames = new Map();
+const mathGames = new Map();
+const wordGames = new Map();
 const triviaQuestions = [
   {q:"כמה שחקנים יש בקבוצת כדורגל על המגרש בתחילת משחק?",a:["9","10","11","12"],correct:2},
   {q:"איזו מדינה זכתה במונדיאל 2022?",a:["צרפת","ארגנטינה","ברזיל","גרמניה"],correct:1},
@@ -1640,6 +1645,60 @@ async function handleStaffModModal(interaction) {
 }
 async function handleExtraGameMessage(message) {
   const [cmd,arg]=message.content.trim().split(/\s+/);
+  if (cmd === "!games") {
+    return message.reply({ embeds: [makeEmbed("🎮 משחקי השרת", "**משחקים קיימים:**\n`!rps` — אבן, נייר ומספריים\n`!blackjack` — בלאק ג׳ק בידורי\n`!trivia` — טריוויה\n`!guessplayer` — נחשו את שחקן הכדורגל\n`!number-start` — ניחוש מספר (לצוות)\n\n**5 משחקים נוספים:**\n`!memory` — משחק זיכרון\n`!reaction` — אתגר מהירות\n`!math` — אתגר חשבון\n`!word` — ערבול מילים\n`!ttt @חבר` — איקס עיגול נגד חבר\n\nהמשחקים החדשים הם אתגרי מיומנות ללא הימור או הפסד מטבעות. אפשר להרוויח מטבעות על הצלחה.", message.guild)] });
+  }
+  if (cmd === "!memory") {
+    const symbols = ["🍕", "⚽", "🎮", "⭐"];
+    const cards = [...symbols, ...symbols].sort(() => Math.random() - 0.5);
+    const gameId = `${Date.now().toString(36)}${Math.random().toString(36).slice(2,6)}`;
+    const game = { owner: message.author.id, cards, opened: [], matched: [], busy: false, done: false, gameId };
+    memoryGames.set(gameId, game);
+    const rows = [0,1].map(r => new ActionRowBuilder().addComponents(cards.slice(r*4,r*4+4).map((_,j) => new ButtonBuilder().setCustomId(`memory|${gameId}|${r*4+j}`).setLabel("❔").setStyle(ButtonStyle.Secondary))));
+    const sent = await message.reply({ embeds: [makeEmbed("🧠 משחק זיכרון", ` ${message.author} افتح البطاقات واعثر على الأزواج الأربعة! كل زوج صحيح يعطيك 20 عملة، وإكمال اللوحة يعطي مكافأة إضافية 40 عملة.`, message.guild)], components: rows });
+    game.messageId = sent.id;
+    return true;
+  }
+  if (cmd === "!reaction") {
+    const sent = await message.reply({ embeds: [makeEmbed("⚡ تحدي سرعة الاستجابة", "استعد... سيظهر زر خلال لحظة. اضغط عليه بأسرع ما يمكن!", message.guild)] });
+    const game = { owner: message.author.id, started: 0, ready: false, done: false };
+    reactionGames.set(sent.id, game);
+    const delay = 1800 + Math.floor(Math.random() * 3200);
+    setTimeout(async () => {
+      if (game.done) return;
+      game.ready = true; game.started = Date.now();
+      await sent.edit({ embeds: [makeEmbed("⚡ עכשיו!", "לחץ על הכפתור מהר ככל האפשר!", message.guild)], components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`reaction|${sent.id}`).setLabel("לחצתי! ⚡").setStyle(ButtonStyle.Success))] }).catch(() => reactionGames.delete(sent.id));
+    }, delay);
+    setTimeout(() => { if (!game.done) { game.done = true; reactionGames.delete(sent.id); sent.edit({ embeds: [makeEmbed("⌛ הזמן נגמר", "לא נלחץ הכפתור בזמן. אפשר לנסות שוב עם `!reaction`.", message.guild)], components: [] }).catch(() => {}); } }, delay + 12000);
+    return true;
+  }
+  if (cmd === "!math") {
+    const a = 3 + Math.floor(Math.random()*17), b = 2 + Math.floor(Math.random()*18);
+    const op = Math.random() < 0.5 ? "+" : "×";
+    const answer = op === "+" ? a+b : a*b;
+    mathGames.set(message.channel.id, { answer, expires: Date.now()+60000, guildId: message.guild.id });
+    await message.reply({ embeds: [makeEmbed("🔢 אתגר חשבון", `פתרו ראשונים: **${a} ${op} ${b} = ?**\nכתבו את התשובה בצ׳אט. הראשון שיצליח בתוך 60 שניות יזכה ב־40 מטבעות.`, message.guild)] });
+    return true;
+  }
+  if (cmd === "!word") {
+    const words = ["מחשב", "כדורגל", "דיסקורד", "משחקים", "מטבעות", "חברים"];
+    const answer = words[Math.floor(Math.random()*words.length)];
+    let scrambled = answer.split("").sort(() => Math.random()-0.5).join("");
+    if (scrambled === answer) scrambled = answer.split("").reverse().join("");
+    wordGames.set(message.channel.id, { answer, expires: Date.now()+90000, guildId: message.guild.id });
+    await message.reply({ embeds: [makeEmbed("🔤 ערבול מילים", `סדרו את האותיות למילה הגיונית:\n\n# ${scrambled}\n\nהראשון שיכתוב את המילה הנכונה בתוך 90 שניות יזכה ב־50 מטבעות.`, message.guild)] });
+    return true;
+  }
+  if (cmd === "!ttt") {
+    const opponent = message.mentions.users.first();
+    if (!opponent || opponent.bot || opponent.id === message.author.id) { await message.reply("❌ שימוש: `!ttt @חבר` — צריך לתייג חבר אחד שאינו בוט או אתה."); return true; }
+    const gameId = `${Date.now().toString(36)}${Math.random().toString(36).slice(2,6)}`;
+    const game = { players: [message.author.id, opponent.id], board: Array(9).fill(null), turn: 0, done: false, gameId };
+    tttGames.set(gameId, game);
+    const rows = [0,1,2].map(r => new ActionRowBuilder().addComponents([0,1,2].map(c => new ButtonBuilder().setCustomId(`ttt|${gameId}|${r*3+c}`).setLabel("·").setStyle(ButtonStyle.Secondary))));
+    await message.reply({ embeds: [makeEmbed("❌ איקס עיגול", `${message.author} — ❌\n${opponent} — ⭕\nתור של ${message.author}`, message.guild)], components: rows });
+    return true;
+  }
   if (cmd==="!number-start") {
     if (!message.member.permissions.has(PermissionFlagsBits.ManageGuild)) {
       await message.reply("❌ רק צוות יכול להפעיל משחק מספרים."); return true;
@@ -1648,6 +1707,26 @@ async function handleExtraGameMessage(message) {
     numberGames.set(message.channel.id,{secret,expires:Date.now()+300000,channelId:message.channel.id});
     await message.channel.send({embeds:[makeEmbed("🔢 משחק ניחוש המספר","המשחק התחיל! נחשו מספר בין **1 ל־100**. כתבו מספר בצ'אט. תקבלו רמז אם המספר גבוה או נמוך מדי. הראשון שינחש נכון יזכה ב־**100 מטבעות**. המשחק יסתיים אחרי 5 דקות.",message.guild)]});
     return true;
+  }
+  if (mathGames.has(message.channel.id) && /^\d+$/.test(message.content.trim())) {
+    const game = mathGames.get(message.channel.id);
+    if (Date.now() > game.expires) { mathGames.delete(message.channel.id); return false; }
+    if (Number(message.content.trim()) === game.answer) {
+      mathGames.delete(message.channel.id);
+      const wallet = getWallet(message.guild.id, message.author.id); wallet.balance += 40; saveData();
+      await message.reply(`🏆 נכון, ${message.author}! קיבלת 40 מטבעות. היתרה שלך: **${moneyFormat(wallet.balance)}**`);
+      return true;
+    }
+  }
+  if (wordGames.has(message.channel.id)) {
+    const game = wordGames.get(message.channel.id);
+    if (Date.now() > game.expires) { wordGames.delete(message.channel.id); return false; }
+    if (message.content.trim().replace(/\s/g, "") === game.answer) {
+      wordGames.delete(message.channel.id);
+      const wallet = getWallet(message.guild.id, message.author.id); wallet.balance += 50; saveData();
+      await message.reply(`🏆 כל הכבוד, ${message.author}! פתרת נכון וקיבלת 50 מטבעות. היתרה שלך: **${moneyFormat(wallet.balance)}**`);
+      return true;
+    }
   }
   if (/^\d+$/.test(message.content.trim()) && numberGames.has(message.channel.id)) {
     const game=numberGames.get(message.channel.id);
@@ -3594,6 +3673,60 @@ client.on("interactionCreate", async interaction => {
   try {
     if (interaction.isStringSelectMenu() && interaction.customId==="staffmod|action") return await handleStaffModSelect(interaction);
     if (interaction.isModalSubmit() && interaction.customId.startsWith("staffmodmodal|")) return await handleStaffModModal(interaction);
+    if (interaction.isButton() && interaction.customId.startsWith("reaction|")) {
+      const [, messageId] = interaction.customId.split("|");
+      const game = reactionGames.get(messageId);
+      if (!game || game.done) return replyPrivate(interaction, "האתגר כבר הסתיים.");
+      if (!game.ready) return replyPrivate(interaction, "עוד לא! חכה שהכפתור יופיע.");
+      if (game.owner !== interaction.user.id) return replyPrivate(interaction, "האתגר הזה שייך למי שהתחיל אותו.");
+      game.done = true; reactionGames.delete(messageId);
+      const ms = Date.now() - game.started;
+      const reward = ms < 500 ? 60 : ms < 900 ? 40 : 20;
+      const wallet = getWallet(interaction.guild.id, interaction.user.id); wallet.balance += reward; saveData();
+      return interaction.update({ embeds: [makeEmbed("⚡ תוצאת אתגר המהירות", `זמן תגובה: **${ms}ms**\n🏆 קיבלת **${reward} מטבעות**!\nיתרה: **${moneyFormat(wallet.balance)}**`, interaction.guild)], components: [] });
+    }
+    if (interaction.isButton() && interaction.customId.startsWith("memory|")) {
+      const [, gameId, indexRaw] = interaction.customId.split("|");
+      const game = memoryGames.get(gameId); const index = Number(indexRaw);
+      if (!game || game.done) return replyPrivate(interaction, "משחק הזיכרון כבר הסתיים.");
+      if (interaction.user.id !== game.owner) return replyPrivate(interaction, "משחק הזיכרון הזה שייך למשתמש שפתח אותו.");
+      if (game.busy || game.matched.includes(index) || game.opened.includes(index)) return replyPrivate(interaction, "בחר קלף אחר.");
+      game.opened.push(index);
+      const renderRows = () => [0,1].map(r => new ActionRowBuilder().addComponents(game.cards.slice(r*4,r*4+4).map((symbol,j) => { const i=r*4+j; const shown=game.matched.includes(i)||game.opened.includes(i); return new ButtonBuilder().setCustomId(`memory|${gameId}|${i}`).setLabel(shown?symbol:"❔").setStyle(game.matched.includes(i)?ButtonStyle.Success:ButtonStyle.Secondary).setDisabled(game.matched.includes(i)||game.done); })));
+      if (game.opened.length === 2) {
+        if (game.cards[game.opened[0]] === game.cards[game.opened[1]]) {
+          game.matched.push(...game.opened); game.opened=[];
+          const wallet=getWallet(interaction.guild.id,interaction.user.id); wallet.balance+=20;
+          if (game.matched.length===game.cards.length) { game.done=true; wallet.balance+=40; memoryGames.delete(gameId); }
+          saveData();
+          const finished=game.done;
+          return interaction.update({ embeds:[makeEmbed("🧠 משחק זיכרון", finished?`🎉 מצאת את כל הזוגות! קיבלת בונוס 40 מטבעות. יתרה: **${moneyFormat(wallet.balance)}**`:`✅ זוג תואם! קיבלת 20 מטבעות. מצאת ${game.matched.length/2} מתוך 4 זוגות. יתרה: **${moneyFormat(wallet.balance)}**`,interaction.guild)], components:renderRows() });
+        }
+        game.busy=true;
+        await interaction.update({ embeds:[makeEmbed("🧠 משחק זיכרון","לא זוג תואם — נסה שוב!",interaction.guild)], components:renderRows() });
+        setTimeout(async()=>{ game.opened=[]; game.busy=false; const msg=await interaction.channel.messages.fetch(game.messageId).catch(()=>null); if(msg && !game.done) await msg.edit({embeds:[makeEmbed("🧠 משחק זיכרון",`מצא זוגות תואמים. מצאת ${game.matched.length/2} מתוך 4 זוגות.`,interaction.guild)],components:renderRows()}).catch(()=>{}); },1000);
+        return;
+      }
+      return interaction.update({ embeds:[makeEmbed("🧠 משחק זיכרון",`בחרת קלף. מצאת ${game.matched.length/2} מתוך 4 זוגות.`,interaction.guild)], components:renderRows() });
+    }
+    if (interaction.isButton() && interaction.customId.startsWith("ttt|")) {
+      const [, gameId, indexRaw] = interaction.customId.split("|"); const game=tttGames.get(gameId); const index=Number(indexRaw);
+      if (!game || game.done) return replyPrivate(interaction,"המשחק כבר הסתיים.");
+      if (!game.players.includes(interaction.user.id)) return replyPrivate(interaction,"אתה לא משתתף במשחק הזה.");
+      if (game.players[game.turn] !== interaction.user.id) return replyPrivate(interaction,"זה לא התור שלך.");
+      if (game.board[index]) return replyPrivate(interaction,"המשבצת כבר תפוסה.");
+      const mark=game.turn===0?"❌":"⭕"; game.board[index]=mark;
+      const wins=[[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
+      const winner=wins.some(line=>line.every(i=>game.board[i]===mark)); const draw=!winner&&game.board.every(Boolean);
+      if (winner || draw) game.done=true; else game.turn=1-game.turn;
+      const rows=[0,1,2].map(r=>new ActionRowBuilder().addComponents([0,1,2].map(c=>{const i=r*3+c;return new ButtonBuilder().setCustomId(`ttt|${gameId}|${i}`).setLabel(game.board[i]||"·").setStyle(game.board[i]==="❌"?ButtonStyle.Danger:game.board[i]==="⭕"?ButtonStyle.Primary:ButtonStyle.Secondary).setDisabled(Boolean(game.board[i])||game.done);} )));
+      let status;
+      if(winner){const winnerId=interaction.user.id;const wallet=getWallet(interaction.guild.id,winnerId);wallet.balance+=100;saveData();status=`🏆 <@${winnerId}> ניצח וקיבל 100 מטבעות!`;}
+      else if(draw){for(const uid of game.players){getWallet(interaction.guild.id,uid).balance+=20;}saveData();status="🤝 תיקו! שני השחקנים קיבלו 20 מטבעות.";}
+      else status=`תור של <@${game.players[game.turn]}> (${game.turn===0?"❌":"⭕"})`;
+      if(game.done) tttGames.delete(gameId);
+      return interaction.update({embeds:[makeEmbed("❌ איקס עיגול",`${status}\n\n${game.players.map((uid,i)=>`<@${uid}> — ${i===0?"❌":"⭕"}`).join("\n")}`,interaction.guild)],components:rows});
+    }
     if (interaction.isButton() && interaction.customId.startsWith("trivia|")) {
       const [,owner,choice,correct]=interaction.customId.split("|");
       if (interaction.user.id!==owner) return replyPrivate(interaction,"החידון הזה נפתח למשתמש אחר.");
